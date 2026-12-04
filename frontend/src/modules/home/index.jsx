@@ -9,6 +9,7 @@ import { money } from "../billing/money.js";
 import "./home.css";
 
 const ABOUT = {
+  patients: "Unified patient chart: records, visits, imaging, AI reports and invoices.",
   appointments: "Book, reschedule and track visits.",
   records: "Medical records, plans and orders.",
   billing: "Invoices, payments and receipts.",
@@ -17,7 +18,7 @@ const ABOUT = {
   hl7: "Messages exchanged with other systems.",
   admin: "Doctor requests, staff, settings and the audit log.",
 };
-const ICONS = { appointments: "calendar", records: "clipboard", billing: "receipt", imaging: "image", reports: "barChart", hl7: "activity", admin: "shield" };
+const ICONS = { patients: "users", appointments: "calendar", records: "clipboard", billing: "receipt", imaging: "image", reports: "barChart", hl7: "activity", admin: "shield" };
 
 const localDay = () => {
   const d = new Date();

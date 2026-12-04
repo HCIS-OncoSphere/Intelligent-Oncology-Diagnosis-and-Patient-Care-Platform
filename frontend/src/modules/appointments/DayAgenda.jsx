@@ -1,5 +1,6 @@
 // One day, in time order: each visit with the buttons it needs, and (for one doctor) the free gaps between them.
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../../api.js";
 import { Icon } from "../../shared/Icon.jsx";
 import { Badge, useList } from "../../shared/ui.jsx";
@@ -70,7 +71,7 @@ export function DayAgenda({ doctors, doctor, setDoctor, desk, ask, onMove, onPay
               <span className="ap-agenda-time">{hhmm(a.start_time)}<small>{hhmm(a.end_time)}</small></span>
               <div className="ap-visit-card">
                 <div className="ap-visit-main">
-                  <b>{a.patient_name}</b> <small>{a.patient_mrn}</small>
+                  <b><Link to={`/patients/${a.patient}`}>{a.patient_name}</Link></b> <small>{a.patient_mrn}</small>
                   <span className="ap-visit-meta">{a.reason || "No reason given"}{!one && ` · ${a.doctor_name}`}</span>
                 </div>
                 <BillCell a={a} staff desk={desk} onPay={onPay} />

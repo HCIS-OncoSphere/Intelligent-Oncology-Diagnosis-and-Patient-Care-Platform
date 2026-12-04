@@ -32,7 +32,7 @@ const DESCRIPTIONS = {
   admin: "System settings and the audit log.",
 };
 // Sidebar icon per page (see shared/Icon.jsx); pages not listed here get a plain dot.
-const NAV_ICONS = { home: "home", appointments: "calendar", records: "clipboard", billing: "receipt", imaging: "image",
+const NAV_ICONS = { home: "home", patients: "users", appointments: "calendar", records: "clipboard", billing: "receipt", imaging: "image",
   reports: "barChart", hl7: "activity", admin: "shield" };
 const MOBILE = "(max-width: 900px)";
 const today = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });

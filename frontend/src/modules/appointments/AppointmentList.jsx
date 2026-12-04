@@ -1,6 +1,6 @@
 // The full list: status chips and a day filter (kept in the URL), then a table with the actions each row allows.
 import { useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Avatar } from "../../shared/Avatar.jsx";
 import { Icon } from "../../shared/Icon.jsx";
 import { Badge, Table, useList } from "../../shared/ui.jsx";
@@ -49,7 +49,7 @@ export function AppointmentList({ staff, desk, ask, onMove, onPay, onBook, versi
                 <br /><small>{hhmm(a.start_time)}–{hhmm(a.end_time)}</small>
               </td>
               <td><span className="ap-person"><Avatar name={a.doctor_name.replace(/^Dr\.\s*/, "")} seed={a.doctor} size={28} />{a.doctor_name}</span></td>
-              {staff && <td>{a.patient_name}<br /><small>{a.patient_mrn}</small></td>}
+              {staff && <td><Link to={`/patients/${a.patient}`}>{a.patient_name}</Link><br /><small>{a.patient_mrn}</small></td>}
               <td>{a.reason || "—"}</td>
               <td><Badge s={a.status} /></td>
               {money && <td>{a.bill ? <BillCell a={a} staff={staff} desk={desk} onPay={onPay} /> : <small>—</small>}</td>}

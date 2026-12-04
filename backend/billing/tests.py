@@ -55,6 +55,21 @@ class BillingTests(BaseCase):
         self.as_doctor()
         self.assertEqual(self.c.get("/api/icd10/").status_code, 200)
 
+    def test_filter_invoices_by_patient(self):
+        svc = Service.objects.create(name="Consult", price="500.00")
+        self.as_admin()
+        i1 = self.c.post("/api/invoices/", dict(patient=self.pt1.id, items_in=[dict(service=svc.id)]), format="json").data["id"]
+        i2 = self.c.post("/api/invoices/", dict(patient=self.pt2.id, items_in=[dict(service=svc.id)]), format="json").data["id"]
+        self.as_doctor()
+        rows = self.c.get(f"/api/invoices/?patient={self.pt1.id}").data
+        self.assertEqual([r["id"] for r in rows], [i1])
+        self.assertEqual(self.c.get("/api/invoices/?patient=abc").status_code, 400)
+        # patients stay scoped to their own invoices regardless of query param
+        self.as_p1()
+        rows = self.c.get(f"/api/invoices/?patient={self.pt2.id}").data
+        self.assertEqual([r["id"] for r in rows], [i1])
+        self.assertNotIn(i2, [r["id"] for r in rows])
+
 
 class VisitBillingTests(BaseCase):
     """Booking a visit opens its invoice; moving and cancelling the visit follow through to the bill."""

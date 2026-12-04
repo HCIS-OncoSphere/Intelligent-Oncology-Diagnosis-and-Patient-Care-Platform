@@ -192,7 +192,14 @@ class InvoiceViewSet(viewsets.ModelViewSet):
             if not appt.isdigit():
                 raise serializers.ValidationError({"appointment": ["Must be a whole number."]})
             qs = qs.filter(appointment_id=int(appt))
-        return qs if u.role in ("admin", "clinical") else qs.filter(patient__user=u)
+        if u.role not in ("admin", "clinical"):
+            return qs.filter(patient__user=u)
+        pid = self.request.query_params.get("patient")  # ?patient=<id>: one patient's bills (staff only)
+        if pid:
+            if not pid.isdigit():
+                raise serializers.ValidationError({"patient": ["Must be a whole number."]})
+            qs = qs.filter(patient_id=int(pid))
+        return qs
 
     @action(detail=True, methods=["post"])
     @transaction.atomic
