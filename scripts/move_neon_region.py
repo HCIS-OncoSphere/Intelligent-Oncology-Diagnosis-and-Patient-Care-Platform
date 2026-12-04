@@ -46,7 +46,8 @@ def read_env():
 
 
 def manage(url, *args, capture=False):
-    env = {**os.environ, "DATABASE_URL": url, "PYTHONUTF8": "1"}  # UTF-8 keeps Arabic text intact
+    # Short-lived CLI commands should not spin up a background psycopg connection pool.
+    env = {**os.environ, "DATABASE_URL": url, "PYTHONUTF8": "1", "DB_POOL": "0"}  # UTF-8 keeps Arabic text intact
     env.pop("USE_SQLITE", None)
     r = subprocess.run([sys.executable, "-X", "utf8", "manage.py", *args], cwd=BACKEND, env=env,
                        capture_output=capture, text=True, encoding="utf-8")

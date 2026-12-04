@@ -22,8 +22,11 @@ class LoginSerializer(TokenObtainPairSerializer):
             if match:
                 ident = match.username
         attrs[self.username_field] = ident
-        self._explain_switched_off_doctor(ident, attrs.get("password") or "")
-        return super().validate(attrs)
+        try:
+            return super().validate(attrs)
+        except AuthenticationFailed:
+            self._explain_switched_off_doctor(ident, attrs.get("password") or "")
+            raise
 
     @staticmethod
     def _explain_switched_off_doctor(username, password):

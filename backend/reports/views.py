@@ -11,7 +11,7 @@ import csv
 from datetime import timedelta
 
 from django.apps import apps
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from django.http import HttpResponse
 from django.utils import timezone
@@ -94,10 +94,19 @@ class SummaryView(APIView):
 
         Invoice, Payment = _model("billing", "Invoice"), _model("billing", "Payment")
         if Invoice is not None and Payment is not None:
-            data["invoices_by_status"] = _counts(Invoice.objects.all(), "status")
-            collected = Payment.objects.aggregate(s=Sum("amount"))["s"] or 0
-            billed_pending = Invoice.objects.filter(status="pending").aggregate(s=Sum("total_amount"))["s"] or 0
-            paid_on_pending = Payment.objects.filter(invoice__status="pending").aggregate(s=Sum("amount"))["s"] or 0
+            inv_rows = list(
+                Invoice.objects.values("status")
+                .annotate(n=Count("id"), total=Sum("total_amount"))
+                .order_by("status")
+            )
+            data["invoices_by_status"] = {r["status"]: r["n"] for r in inv_rows}
+            billed_pending = next((r["total"] or 0 for r in inv_rows if r["status"] == "pending"), 0)
+            pay_agg = Payment.objects.aggregate(
+                collected=Sum("amount"),
+                paid_on_pending=Sum("amount", filter=Q(invoice__status="pending")),
+            )
+            collected = pay_agg["collected"] or 0
+            paid_on_pending = pay_agg["paid_on_pending"] or 0
             data["revenue_collected"] = collected
             data["revenue_outstanding"] = billed_pending - paid_on_pending  # what patients still owe
             months = (Payment.objects.annotate(m=TruncMonth("paid_at")).values("m")

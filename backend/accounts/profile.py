@@ -49,15 +49,6 @@ def _national_id(viewer, patient):
     return "*" * (len(nid) - 4) + nid[-4:]
 
 
-def _visit_counts(patient):
-    from appointments.models import Appointment
-
-    done = patient.appointments.filter(status=Appointment.Status.COMPLETED)
-    last = done.order_by("-start_time").first()
-    return {"completed": done.count(), "total": patient.appointments.count(),
-            "last_visit": last.start_time if last else None}
-
-
 def _can_view(viewer, target):
     """You can always see yourself. Anyone signed in can see a doctor's public profile.
     Only staff (clinical/admin) can see a patient's profile. Admin profiles are private."""
@@ -74,9 +65,9 @@ def _patient_block(request, patient):
     from appointments.models import Appointment
 
     now = timezone.now()
-    upcoming = (patient.appointments.select_related("doctor__user")
-                .filter(start_time__gte=now, status=Appointment.Status.SCHEDULED)
-                .order_by("start_time")[:3])
+    all_appts = list(patient.appointments.select_related("doctor__user").order_by("start_time"))
+    upcoming = [a for a in all_appts if a.start_time >= now and a.status == Appointment.Status.SCHEDULED][:3]
+    done = [a for a in all_appts if a.status == Appointment.Status.COMPLETED]
     block = {
         "mrn": patient.mrn,
         "date_of_birth": patient.date_of_birth,
@@ -98,15 +89,19 @@ def _patient_block(request, patient):
         } for a in upcoming],
         "active_plan": None, "latest_result": None, "prescriptions": 0, "care_team": [],
         "diagnoses": [], "plans": [], "medications": [], "orders": [], "imaging": None, "billing": None,
-        "visits": _visit_counts(patient),
+        "visits": {
+            "completed": len(done),
+            "total": len(all_appts),
+            "last_visit": done[-1].start_time if done else None,
+        },
     }
 
-    doctors = {a.doctor for a in patient.appointments.select_related("doctor__user")}
+    doctors = {a.doctor for a in all_appts}
     try:  # the records app is a separate slice; the profile still works without it
         from records.models import OrderResult, Prescription, RecordDiagnosis, TreatmentPlan
 
-        plan = (patient.plans.filter(status=TreatmentPlan.Status.ACTIVE)
-                .select_related("doctor__user").order_by("-start_date").first())
+        all_plans = list(patient.plans.select_related("doctor__user").order_by("-start_date"))
+        plan = next((p for p in all_plans if p.status == TreatmentPlan.Status.ACTIVE), None)
         if plan:
             block["active_plan"] = {"type": plan.get_type_display(), "description": plan.description,
                                     "start_date": plan.start_date}
@@ -116,24 +111,30 @@ def _patient_block(request, patient):
             block["latest_result"] = {"order_type": result.order.get_order_type_display(),
                                       "description": result.order.description,
                                       "reported_at": result.reported_at}
-        block["prescriptions"] = Prescription.objects.filter(record__patient=patient).count()
-        doctors |= {p.doctor for p in patient.plans.select_related("doctor__user")}
+        all_rx = list(Prescription.objects.filter(record__patient=patient).select_related("record")
+                      .order_by("-record__created_at", "-id"))
+        block["prescriptions"] = len(all_rx)
+        doctors |= {p.doctor for p in all_plans}
         block["plans"] = [{
             "type": p.get_type_display(), "status": p.status, "description": p.description,
             "start_date": p.start_date, "end_date": p.end_date,
             "doctor": p.doctor.user.get_full_name() or p.doctor.user.username,
-        } for p in patient.plans.select_related("doctor__user").order_by("-start_date")[:5]]
+        } for p in all_plans[:5]]
         block["medications"] = [{
             "medication": m.medication, "dosage": m.dosage, "frequency": m.frequency, "duration": m.duration,
             "instructions": m.instructions, "prescribed_on": m.record.created_at,
-        } for m in Prescription.objects.filter(record__patient=patient).select_related("record")
-            .order_by("-record__created_at", "-id")[:5]]
-        block["orders"] = [{
-            "type": o.get_order_type_display(), "description": o.description, "status": o.status,
-            "ordered_at": o.ordered_at,
-            "result": (o.results.order_by("-reported_at").first().result_text[:200]
-                       if o.results.exists() else ""),
-        } for o in patient.orders.prefetch_related("results").order_by("-ordered_at")[:5]]
+        } for m in all_rx[:5]]
+        orders = list(patient.orders.prefetch_related("results").order_by("-ordered_at")[:5])
+        block["orders"] = []
+        for o in orders:
+            # Use prefetched results in memory so we don't trigger N+1 queries per order.
+            order_results = list(o.results.all())
+            latest = max(order_results, key=lambda r: r.reported_at) if order_results else None
+            block["orders"].append({
+                "type": o.get_order_type_display(), "description": o.description, "status": o.status,
+                "ordered_at": o.ordered_at,
+                "result": latest.result_text[:200] if latest else "",
+            })
         seen, diagnoses = set(), []
         for d in (RecordDiagnosis.objects.filter(record__patient=patient).select_related("icd10_code")
                   .order_by("-is_primary", "-record__created_at")):
@@ -146,18 +147,23 @@ def _patient_block(request, patient):
         pass
 
     try:  # imaging and billing are separate slices too
-        studies = patient.studies.order_by("-study_date", "-id")
-        last = studies.first()
-        if last:
-            block["imaging"] = {"count": studies.count(), "modality": last.get_modality_display(),
+        studies = list(patient.studies.order_by("-study_date", "-id"))
+        if studies:
+            last = studies[0]
+            block["imaging"] = {"count": len(studies), "modality": last.get_modality_display(),
                                 "body_part": last.body_part, "description": last.description,
                                 "study_date": last.study_date}
-        invoices = patient.invoices.exclude(status="cancelled")
-        due = [i for i in invoices.filter(status="pending").prefetch_related("payments")]
+        all_invoices = list(patient.invoices.exclude(status="cancelled").prefetch_related("payments"))
+        due = [i for i in all_invoices if i.status == "pending"]
+        # Sum prefetched payments directly instead of calling i.paid_amount (which runs an aggregate query per row).
+        amount_due = sum(
+            (i.total_amount - sum((p.amount for p in i.payments.all()), Decimal("0.00")) for i in due),
+            Decimal("0.00"),
+        )
         block["billing"] = {
             "unpaid_count": len(due),
-            "amount_due": f"{sum((i.total_amount - i.paid_amount for i in due), Decimal('0.00')):.2f}",
-            "paid_count": invoices.filter(status="paid").count(),
+            "amount_due": f"{amount_due:.2f}",
+            "paid_count": sum(1 for i in all_invoices if i.status == "paid"),
         }
     except (ImportError, LookupError, AttributeError):
         pass
@@ -188,17 +194,23 @@ def _doctor_block(request, doctor, private):
         return block
 
     # Only the doctor and admins see the schedule and numbers (they name patients).
+    from django.db.models import Count, Q
     from appointments.models import Appointment
 
     appts = doctor.appointments.exclude(status=Appointment.Status.CANCELLED)
     week_start = today - timedelta(days=today.weekday())
-    todays = appts.filter(start_time__date=today).select_related("patient__user").order_by("start_time")
+    todays = list(appts.filter(start_time__date=today).select_related("patient__user").order_by("start_time"))
+    agg = appts.aggregate(
+        week=Count("id", filter=Q(start_time__date__gte=week_start,
+                                  start_time__date__lt=week_start + timedelta(days=7))),
+        patients=Count("patient", distinct=True),
+        completed=Count("id", filter=Q(status=Appointment.Status.COMPLETED)),
+    )
     block["stats"] = {
-        "today": todays.count(),
-        "week": appts.filter(start_time__date__gte=week_start,
-                             start_time__date__lt=week_start + timedelta(days=7)).count(),
-        "patients": appts.values("patient").distinct().count(),
-        "completed": appts.filter(status=Appointment.Status.COMPLETED).count(),
+        "today": len(todays),
+        "week": agg["week"],
+        "patients": agg["patients"],
+        "completed": agg["completed"],
     }
     nxt = (appts.filter(start_time__gte=timezone.now(), status=Appointment.Status.SCHEDULED)
            .select_related("patient__user").order_by("start_time")[:5])

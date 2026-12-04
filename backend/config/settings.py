@@ -110,10 +110,11 @@ if _database_url:
             # request, so CONN_MAX_AGE alone would reconnect every time. Django
             # requires CONN_MAX_AGE = 0 when pooling. Set DB_POOL=0 to turn the pool off.
             "CONN_MAX_AGE": 0,
-            # With the pool on, this makes the pool test a connection before handing
-            # it out (one quick round trip), so a connection Neon dropped while
-            # idle is replaced instead of failing the request.
-            "CONN_HEALTH_CHECKS": True,
+            # With psycopg_pool, CONN_HEALTH_CHECKS=True sends an extra round-trip
+            # before EVERY HTTP request. Instead, keep min_size=0 and max_idle=180s
+            # so idle connections close before Neon's 5-min auto-suspend without
+            # paying a health-check round-trip on every request.
+            "CONN_HEALTH_CHECKS": os.getenv("DB_HEALTH_CHECKS", "0") == "1",
             # Neon's "-pooler" host is PgBouncer in transaction mode, which
             # cannot hold Django's server-side cursors.
             "DISABLE_SERVER_SIDE_CURSORS": "-pooler" in (_url.hostname or ""),
@@ -121,12 +122,14 @@ if _database_url:
     }
     if os.getenv("DB_POOL", "1") != "0":
         DATABASES["default"]["OPTIONS"]["pool"] = {
-            "min_size": 1,   # keep one connection open and ready
-            "max_size": int(os.getenv("DB_POOL_MAX", "4")),  # several teammates share Neon's connection limit
-            "max_idle": 240,  # close spare idle connections before Neon suspends the compute (5 min)
+            "min_size": 0,   # allow idle connections to close before Neon's 5-min suspend
+            "max_size": int(os.getenv("DB_POOL_MAX", "8")),  # Neon pooler allows up to 10,000 pooled conns
+            "max_idle": 180,  # retire idle connections well before Neon suspends compute (5 min)
+            "max_lifetime": 1800,
             "timeout": 30,    # seconds to wait for a free connection before erroring
         }
     else:
+        DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
         DATABASES["default"]["CONN_MAX_AGE"] = int(os.getenv("DB_CONN_MAX_AGE", "60"))
     # Teammates share one Neon project, so give each person's `manage.py test`
     # its own throwaway database instead of everyone fighting over test_neondb.

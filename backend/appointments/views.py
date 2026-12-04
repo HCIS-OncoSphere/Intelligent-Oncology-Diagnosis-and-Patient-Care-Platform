@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from django.apps import apps
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import serializers, viewsets
@@ -317,11 +318,13 @@ class AppointmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Cannot book in the past.")
 
         # doctor availability (only enforced if the doctor defined any), compared in local time
-        slots = DoctorAvailability.objects.filter(doctor=doctor)
-        if slots.exists():
+        windows = list(DoctorAvailability.objects.filter(doctor=doctor).values_list("day_of_week", "start_time", "end_time"))
+        if windows:
             ls, le = timezone.localtime(start), timezone.localtime(end)
-            ok = ls.date() == le.date() and slots.filter(
-                day_of_week=ls.weekday(), start_time__lte=ls.time(), end_time__gte=le.time()).exists()
+            ok = ls.date() == le.date() and any(
+                dow == ls.weekday() and ws <= ls.time() and we >= le.time()
+                for dow, ws, we in windows
+            )
             if not ok:
                 raise serializers.ValidationError("Doctor is not available at this time.")
 
@@ -335,9 +338,11 @@ class AppointmentSerializer(serializers.ModelSerializer):
             status=Appointment.Status.CANCELLED)
         if self.instance:
             overlapping = overlapping.exclude(pk=self.instance.pk)
-        if overlapping.filter(doctor=doctor).exists():
+        cond = Q(doctor=doctor) | Q(patient=patient) if patient is not None else Q(doctor=doctor)
+        clashes = list(overlapping.filter(cond).values_list("doctor_id", "patient_id"))
+        if any(doc_id == doctor.pk for doc_id, _ in clashes):
             raise serializers.ValidationError("This time slot is already booked.")
-        if patient is not None and overlapping.filter(patient=patient).exists():
+        if patient is not None and any(pat_id == patient.pk for _, pat_id in clashes):
             raise serializers.ValidationError("The patient already has another appointment at this time.")
         return d
 

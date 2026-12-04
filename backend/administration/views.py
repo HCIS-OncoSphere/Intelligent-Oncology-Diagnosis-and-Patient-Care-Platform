@@ -12,7 +12,7 @@ class AuditSerializer(serializers.ModelSerializer):
 
 
 class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = AuditLog.objects.order_by("-id")
+    queryset = AuditLog.objects.select_related("user").order_by("-id")
     serializer_class = AuditSerializer
     permission_classes = [IsAdminRole]
 
