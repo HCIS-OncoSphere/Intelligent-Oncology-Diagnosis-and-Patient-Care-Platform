@@ -15,7 +15,7 @@ const FILTERS = [
 const fmtDay = (iso) => new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function AppointmentsTab({ appointments, error, isAdmin, onReload }) {
+export function AppointmentsTab({ appointments, studies = [], error, isAdmin, onOpenStudy, onReload }) {
   const [filter, setFilter] = useState("all");
 
   if (error) {
@@ -27,6 +27,11 @@ export function AppointmentsTab({ appointments, error, isAdmin, onReload }) {
     );
   }
   if (!appointments) return <p className="hint">Loading appointments…</p>;
+
+  const studiesByAppt = studies.reduce((acc, s) => {
+    if (s.appointment) (acc[s.appointment] ||= []).push(s);
+    return acc;
+  }, {});
 
   const now = Date.now();
   const filtered = appointments
@@ -59,30 +64,44 @@ export function AppointmentsTab({ appointments, error, isAdmin, onReload }) {
       </div>
 
       <Table
-        head={["Date & time", "Doctor", "Reason", "Status", ...(isAdmin ? ["Bill"] : [])]}
+        head={["Date & time", "Doctor", "Reason", "Status", "Imaging", ...(isAdmin ? ["Bill"] : [])]}
         empty={filter === "all" ? "No appointments for this patient yet." : "No appointments match this filter."}
-        rows={filtered.map((a) => (
-          <tr key={a.id}>
-            <td>
-              <strong>{fmtDay(a.start_time)}</strong>
-              <div><small>{fmtTime(a.start_time)}–{fmtTime(a.end_time)}</small></div>
-            </td>
-            <td>{a.doctor_name}</td>
-            <td>{a.reason || "—"}</td>
-            <td><Badge s={a.status} /></td>
-            {isAdmin && (
+        rows={filtered.map((a) => {
+          const linked = studiesByAppt[a.id] || [];
+          return (
+            <tr key={a.id}>
               <td>
-                {a.bill ? (
-                  <Link to={`/billing?receipt=${a.bill.invoice}`}>
-                    {a.bill.number} · {money(a.bill.total)} <Badge s={a.bill.status} />
-                  </Link>
+                <strong>{fmtDay(a.start_time)}</strong>
+                <div><small>{fmtTime(a.start_time)}–{fmtTime(a.end_time)}</small></div>
+              </td>
+              <td>{a.doctor_name}</td>
+              <td>{a.reason || "—"}</td>
+              <td><Badge s={a.status} /></td>
+              <td>
+                {linked.length ? (
+                  linked.map((s) => (
+                    <button key={s.id} type="button" className="sm" onClick={() => onOpenStudy?.(s.id)}>
+                      View {s.modality}
+                    </button>
+                  ))
                 ) : (
                   <small>—</small>
                 )}
               </td>
-            )}
-          </tr>
-        ))}
+              {isAdmin && (
+                <td>
+                  {a.bill ? (
+                    <Link to={`/billing?receipt=${a.bill.invoice}`}>
+                      {a.bill.number} · {money(a.bill.total)} <Badge s={a.bill.status} />
+                    </Link>
+                  ) : (
+                    <small>—</small>
+                  )}
+                </td>
+              )}
+            </tr>
+          );
+        })}
       />
     </>
   );

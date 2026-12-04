@@ -154,7 +154,14 @@ function PatientChart({ me }) {
   const [rev, setRev] = useState(0);
   const reload = () => setRev((n) => n + 1);
 
+  const validId = /^\d+$/.test(patientId || "");
+
   useEffect(() => {
+    if (!validId) {
+      setPatient(null);
+      setPatientErr("Invalid patient ID.");
+      return;
+    }
     let active = true;
     setPatient(null); setPatientErr(null);
     setChart(null); setChartErr(null);
@@ -197,7 +204,7 @@ function PatientChart({ me }) {
       });
 
     return () => { active = false; };
-  }, [patientId, rev]);
+  }, [patientId, validId, rev]);
 
   const openStudyInViewer = (studyId) => {
     setSearchParams((cur) => {
@@ -233,46 +240,50 @@ function PatientChart({ me }) {
     <>
       <Link to="/patients" className="pc-back">← All patients</Link>
 
-      <section className="card pc-header" aria-label="Patient summary">
-        <div className="pc-header-id">
-          <Avatar name={name} size={56} seed={Number(patientId) || 1} />
-          <div>
-            <h2>{name}</h2>
-            <div className="pc-patient-meta">
-              <span className="pc-pill primary">{patient?.mrn || chart?.mrn || "Loading MRN…"}</span>
-              {patient?.cancer_type && <span className="pc-pill accent">{patient.cancer_type}</span>}
-              {patient?.cancer_stage && <span className="pc-pill">Stage {patient.cancer_stage}</span>}
+      {!patient ? (
+        <section className="card pc-header skeleton pc-header-skeleton" aria-busy="true" aria-label="Loading patient summary" />
+      ) : (
+        <section className="card pc-header" aria-label="Patient summary">
+          <div className="pc-header-id">
+            <Avatar name={name} size={56} seed={Number(patientId) || 1} />
+            <div>
+              <h2>{name}</h2>
+              <div className="pc-patient-meta">
+                <span className="pc-pill primary">{patient.mrn}</span>
+                {patient.cancer_type && <span className="pc-pill accent">{patient.cancer_type}</span>}
+                {patient.cancer_stage && <span className="pc-pill">Stage {patient.cancer_stage}</span>}
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="pc-header-facts">
-          <div>
-            <span className="pc-fact-label">Demographics</span>
-            <span className="pc-fact-val">
-              {[
-                patient?.gender ? (GENDER[patient.gender] || patient.gender) : null,
-                age != null ? `${age} yrs` : null,
-                patient?.blood_type || null,
-              ].filter(Boolean).join(" · ") || "—"}
-            </span>
+          <div className="pc-header-facts">
+            <div>
+              <span className="pc-fact-label">Demographics</span>
+              <span className="pc-fact-val">
+                {[
+                  patient.gender ? (GENDER[patient.gender] || patient.gender) : null,
+                  age != null ? `${age} yrs` : null,
+                  patient.blood_type || null,
+                ].filter(Boolean).join(" · ") || "—"}
+              </span>
+            </div>
+            <div>
+              <span className="pc-fact-label">Date of birth</span>
+              <span className="pc-fact-val">{patient.date_of_birth || "—"}</span>
+            </div>
+            <div>
+              <span className="pc-fact-label">Contact</span>
+              <span className="pc-fact-val">{patient.phone || patient.email || "—"}</span>
+            </div>
+            <div>
+              <span className="pc-fact-label">Emergency contact</span>
+              <span className="pc-fact-val">
+                {[patient.emergency_contact, patient.emergency_contact_phone].filter(Boolean).join(" · ") || "—"}
+              </span>
+            </div>
           </div>
-          <div>
-            <span className="pc-fact-label">Date of birth</span>
-            <span className="pc-fact-val">{patient?.date_of_birth || "—"}</span>
-          </div>
-          <div>
-            <span className="pc-fact-label">Contact</span>
-            <span className="pc-fact-val">{patient?.phone || patient?.email || "—"}</span>
-          </div>
-          <div>
-            <span className="pc-fact-label">Emergency contact</span>
-            <span className="pc-fact-val">
-              {[patient?.emergency_contact, patient?.emergency_contact_phone].filter(Boolean).join(" · ") || "—"}
-            </span>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       <nav className="pc-tabs" role="tablist" aria-label="Patient chart sections">
         {TABS.map((t) => (
@@ -295,8 +306,10 @@ function PatientChart({ me }) {
       {tab === "appointments" && (
         <AppointmentsTab
           appointments={appointments}
+          studies={studies || []}
           error={apptsErr}
           isAdmin={me.role === "admin"}
+          onOpenStudy={openStudyInViewer}
           onReload={reload}
         />
       )}

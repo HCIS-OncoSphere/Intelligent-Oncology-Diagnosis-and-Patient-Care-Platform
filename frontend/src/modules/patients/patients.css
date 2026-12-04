@@ -210,8 +210,32 @@
   gap: 18px;
   align-items: start;
 }
+.pc-header-skeleton {
+  min-height: 112px;
+}
+.pc-dx-list {
+  display: grid;
+  gap: 4px;
+}
+.pc-study-row {
+  cursor: pointer;
+}
 .pc-study-row-active td {
   background: var(--primary-soft) !important;
+}
+.dv-ro-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: .74rem;
+  font-weight: 700;
+  background: rgba(251, 146, 60, .18);
+  color: #fdba74;
+  border: 1px solid rgba(251, 146, 60, .35);
+}
+.badge.edited {
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 /* Embedded DICOM Viewer */
@@ -389,6 +413,11 @@
   border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   color: var(--text);
   margin-bottom: 16px;
+}
+.pc-ai-banner .icon {
+  color: var(--warn);
+  flex: none;
+  margin-top: 2px;
 }
 .pc-ai-banner strong {
   display: block;

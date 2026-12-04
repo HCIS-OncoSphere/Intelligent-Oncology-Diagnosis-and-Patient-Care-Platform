@@ -27,7 +27,21 @@ EXPORT_TYPES = ("invoices", "appointments", "patients")
 
 def _model(app_label, name):
     """Return another slice's model, or None while that app is not installed yet."""
-    return apps.get_model(app_label, name) if apps.is_installed(app_label) else None
+    if not apps.is_installed(app_label):
+        return None
+    try:
+        return apps.get_model(app_label, name)
+    except LookupError:
+        return None
+
+
+def _cdss_report_model():
+    """Find the CDSS AI report model once the cdss app is installed."""
+    for name in ("AIReport", "CDSSReport", "InferenceReport", "DiagnosticReport", "Report"):
+        m = _model("cdss", name)
+        if m is not None:
+            return m
+    return None
 
 
 def _counts(qs, field):
@@ -80,7 +94,18 @@ class SummaryView(APIView):
             "revenue_collected": 0,
             "revenue_outstanding": 0,
             "revenue_by_month": [],
-            "modules": {"billing": apps.is_installed("billing"), "records": apps.is_installed("records")},
+            "imaging_studies_total": 0,
+            "imaging_studies_by_modality": {},
+            "ai_reports_total": 0,
+            "ai_reports_by_status": {},
+            "ai_reports_reviewed": 0,
+            "ai_acceptance_rate": 0,
+            "modules": {
+                "billing": apps.is_installed("billing"),
+                "records": apps.is_installed("records"),
+                "imaging": apps.is_installed("imaging"),
+                "cdss": apps.is_installed("cdss"),
+            },
         }
         # kept for older clients that read the 30-day key name from the guide
         data["appointments_per_day_30d"] = data["appointments_per_day"]
@@ -112,6 +137,30 @@ class SummaryView(APIView):
             months = (Payment.objects.annotate(m=TruncMonth("paid_at")).values("m")
                       .annotate(total=Sum("amount")).order_by("m"))
             data["revenue_by_month"] = [{"month": r["m"].strftime("%Y-%m"), "total": r["total"]} for r in months]
+
+        ImagingStudy = _model("imaging", "ImagingStudy")
+        if ImagingStudy is not None:
+            by_modality = _counts(ImagingStudy.objects.all(), "modality")
+            data["imaging_studies_by_modality"] = by_modality
+            data["imaging_studies_total"] = sum(by_modality.values())
+
+        AIReport = _cdss_report_model()
+        if AIReport is not None:
+            status_field = next((f.name for f in AIReport._meta.fields if f.name in ("status", "review_status")), None)
+            if status_field:
+                raw_ai = _counts(AIReport.objects.all(), status_field)
+                by_ai_status = {}
+                for k, v in raw_ai.items():
+                    key = str(k).lower() if k is not None else "unknown"
+                    by_ai_status[key] = by_ai_status.get(key, 0) + v
+                accepted = by_ai_status.get("accepted", 0) + by_ai_status.get("edited", 0)
+                reviewed = accepted + by_ai_status.get("rejected", 0)
+                data["ai_reports_by_status"] = by_ai_status
+                data["ai_reports_total"] = sum(by_ai_status.values())
+                data["ai_reports_reviewed"] = reviewed
+                data["ai_acceptance_rate"] = round(accepted / reviewed, 3) if reviewed else 0
+            else:
+                data["ai_reports_total"] = AIReport.objects.count()
         return Response(data)
 
 

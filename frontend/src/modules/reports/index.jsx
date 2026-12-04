@@ -20,6 +20,19 @@ const RefreshIcon = () => (
   </svg>
 );
 const GENDER = { M: "Male", F: "Female", O: "Other" };
+const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
+const AI_STATUS = {
+  pending: "Pending review",
+  pending_review: "Pending review",
+  accepted: "Accepted",
+  edited: "Edited",
+  rejected: "Rejected",
+};
+const aiStatusPairs = (o) =>
+  Object.entries(o || {}).map(([key, value]) => ({
+    label: AI_STATUS[key] || key.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
+    value,
+  }));
 
 function Chart({ title, data, note = "No data yet." }) {
   return (
@@ -62,6 +75,8 @@ function Reports() {
 
   if (!s) return msg.text ? <Msg m={msg} /> : <Skeleton />;
   const billing = s.modules?.billing, records = s.modules?.records;
+  const imaging = s.modules?.imaging, cdss = s.modules?.cdss;
+  const acceptanceText = s.ai_reports_reviewed > 0 ? `${Math.round((s.ai_acceptance_rate || 0) * 100)}%` : "—";
   return (
     <>
       <div className="form-row">
@@ -89,11 +104,20 @@ function Reports() {
         <Tile accent label="Appointments" value={s.appointments_total} />
         <Tile label="Upcoming" value={s.upcoming_appointments} />
         <Tile label="No-show rate" value={`${Math.round((s.no_show_rate || 0) * 100)}%`} />
+        {imaging && <Tile label="Imaging studies" value={s.imaging_studies_total ?? 0} />}
+        {cdss && <Tile label="AI reports" value={s.ai_reports_total ?? 0} />}
+        <Tile label="AI acceptance rate" value={acceptanceText} />
         {billing && <Tile label="Collected" value={money(s.revenue_collected)} />}
         {billing && <Tile label="Outstanding" value={money(s.revenue_outstanding)} />}
       </div>
 
       <div className="charts">
+        <Chart title="Imaging studies by modality"
+          data={pairs(s.imaging_studies_by_modality).map((d) => ({ ...d, label: MODALITY[d.label] || d.label }))}
+          note={imaging ? "No imaging studies registered yet." : "Available when the imaging module is merged."} />
+        <Chart title="AI reports by review status"
+          data={aiStatusPairs(s.ai_reports_by_status)}
+          note={cdss ? "No AI reports generated yet." : "Available when the CDSS module is merged."} />
         <Chart title="Appointments by status" data={pairs(s.appointments_by_status)} />
         <Chart title={`Appointments per day (last ${s.period_days} days)`} data={s.appointments_per_day.map((d) => ({ label: d.date, value: d.count }))} />
         <Chart title="Appointments by doctor" data={s.appointments_by_doctor.map((d) => ({ label: d.name, value: d.count }))} />

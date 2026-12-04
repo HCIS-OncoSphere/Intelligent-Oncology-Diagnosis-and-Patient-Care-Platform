@@ -45,8 +45,37 @@ class ReportTests(AccountsTestBase):
         self.client.get("/api/reports/summary/")
         with CaptureQueriesContext(connection) as q:
             self.assertEqual(self.client.get("/api/reports/summary/").status_code, 200)
-        extra = 3 * sum(apps.is_installed(a) for a in ("billing", "records"))  # the optional parts add a few
+        extra = (
+            3 * sum(apps.is_installed(a) for a in ("billing", "records"))
+            + sum(apps.is_installed(a) for a in ("imaging", "cdss"))
+        )
         self.assertLessEqual(len(q), 7 + extra, [x["sql"][:80] for x in q.captured_queries])
+
+    def test_imaging_and_ai_summary_figures(self):
+        from datetime import date
+        from imaging.models import ImagingStudy
+
+        ImagingStudy.objects.create(
+            patient=self.patient_profile_1, uploaded_by=self.clinical_user,
+            orthanc_study_uid="1.2.840.10008.1", modality="CT", body_part="Chest", study_date=date(2026, 4, 1),
+        )
+        ImagingStudy.objects.create(
+            patient=self.patient_profile_1, uploaded_by=self.clinical_user,
+            orthanc_study_uid="1.2.840.10008.2", modality="CT", body_part="Abdomen", study_date=date(2026, 4, 2),
+        )
+        ImagingStudy.objects.create(
+            patient=self.patient_profile_2, uploaded_by=self.clinical_user,
+            orthanc_study_uid="1.2.840.10008.3", modality="MR", body_part="Brain", study_date=date(2026, 4, 3),
+        )
+        self.login_user("admin_test", "AdminPassword123!")
+        d = self.client.get("/api/reports/summary/").data
+        self.assertTrue(d["modules"]["imaging"])
+        self.assertEqual(d["imaging_studies_total"], 3)
+        self.assertEqual(d["imaging_studies_by_modality"], {"CT": 2, "MR": 1})
+        self.assertIn("ai_reports_total", d)
+        self.assertIn("ai_reports_by_status", d)
+        self.assertIn("ai_acceptance_rate", d)
+        self.assertEqual(d["modules"]["cdss"], apps.is_installed("cdss"))
 
     def test_period_applies_to_every_appointment_number(self):
         old = timezone.now() - timedelta(days=60)

@@ -5,7 +5,9 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
-import { Badge, Msg, errorText } from "./ui.jsx";
+import { Msg, errorText } from "./ui.jsx";
+
+const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
 
 export function EmbeddedDicomViewer({
   study,
@@ -57,9 +59,9 @@ export function EmbeddedDicomViewer({
       <header className="dv-bar">
         <div className="dv-title">
           <Icon name="image" size={18} />
-          <strong>{study.modality} · {study.body_part || "Imaging study"}</strong>
+          <strong>{MODALITY[study.modality] || study.modality} · {study.body_part || "Imaging study"}</strong>
           <small>{study.study_date}{study.description ? ` · ${study.description}` : ""}</small>
-          {effectiveReadOnly && <Badge s="pending" />}
+          {effectiveReadOnly && <span className="dv-ro-pill">Read-only</span>}
         </div>
         <div className="dv-tools">
           {overlays.length > 0 && (
@@ -116,7 +118,7 @@ export function EmbeddedDicomViewer({
               <span>{study.patient_mrn || ""}</span>
             </div>
             <div className="dv-corner dv-tr">
-              <span>{study.modality} · {study.body_part || "—"}</span>
+              <span>{MODALITY[study.modality] || study.modality} · {study.body_part || "—"}</span>
               <span>{study.study_date}</span>
             </div>
             <div className="dv-center-note">

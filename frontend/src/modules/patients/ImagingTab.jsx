@@ -1,17 +1,11 @@
-import { useEffect } from "react";
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
-import { Badge, Msg, Table } from "../../shared/ui.jsx";
+import { Msg, Table } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
+
+const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
 
 export function ImagingTab({ studies, error, onReload }) {
   const [selectedId, setSelectedId] = useQueryState("study", "", { replace: true });
-
-  useEffect(() => {
-    if (!studies?.length) return;
-    if (!selectedId || !studies.some((s) => String(s.id) === String(selectedId))) {
-      setSelectedId(String(studies[0].id));
-    }
-  }, [studies, selectedId]);
 
   if (error) {
     return (
@@ -23,13 +17,16 @@ export function ImagingTab({ studies, error, onReload }) {
   }
   if (!studies) return <p className="hint">Loading imaging studies…</p>;
 
-  const activeStudy = studies.find((s) => String(s.id) === String(selectedId)) || studies[0] || null;
+  const activeStudy =
+    (selectedId && studies.find((s) => String(s.id) === String(selectedId))) ||
+    studies[0] ||
+    null;
 
   return (
     <>
       <div className="pc-section-head">
         <h3>Imaging studies &amp; embedded DICOM viewer ({studies.length})</h3>
-        <span className="hint">Click any study row to inspect it in the viewer</span>
+        <span className="hint">Click any study to inspect it in the viewer</span>
       </div>
 
       <div className="pc-imaging-layout">
@@ -40,9 +37,13 @@ export function ImagingTab({ studies, error, onReload }) {
             rows={studies.map((s) => {
               const isSelected = activeStudy?.id === s.id;
               return (
-                <tr key={s.id} className={isSelected ? "pc-study-row-active" : ""}>
+                <tr
+                  key={s.id}
+                  className={`pc-study-row${isSelected ? " pc-study-row-active" : ""}`}
+                  onClick={() => setSelectedId(String(s.id))}
+                >
                   <td><strong>{s.study_date}</strong></td>
-                  <td><Badge s="scheduled" /> <strong style={{ marginLeft: 4 }}>{s.modality}</strong></td>
+                  <td><span className="pc-pill primary">{MODALITY[s.modality] || s.modality}</span></td>
                   <td>
                     {s.body_part || "—"}
                     {s.description && <div><small>{s.description}</small></div>}
@@ -53,7 +54,7 @@ export function ImagingTab({ studies, error, onReload }) {
                     <button
                       type="button"
                       className={isSelected ? "primary sm" : "sm"}
-                      onClick={() => setSelectedId(String(s.id))}
+                      onClick={(e) => { e.stopPropagation(); setSelectedId(String(s.id)); }}
                     >
                       {isSelected ? "Viewing" : "Open"}
                     </button>

@@ -59,6 +59,18 @@ function FollowUpBooking({ me, record, onDone, onBack }) {
   </div>;
 }
 
+function PlanStatusForm({ plan, busy, onUpdate }) {
+  const [status, setStatus] = useState(plan.status);
+  useEffect(() => { setStatus(plan.status); }, [plan.status]);
+  return <form onSubmit={event => { event.preventDefault(); onUpdate(plan, status); }}>
+    <select aria-label="Plan status" name="status" value={status}
+      onChange={event => setStatus(event.target.value)}>
+      {["active", "completed", "cancelled"].map(s => <option key={s} value={s}>{s}</option>)}
+    </select>
+    <button disabled={busy}>Update</button>
+  </form>;
+}
+
 function Chart({ me, patient, clinician }) {
   const [data, setData] = useState(null);
   const [message, setMessage] = useState(null);
@@ -107,12 +119,37 @@ function Chart({ me, patient, clinician }) {
       setBusy(true);
       try {
         await api(path, { method, body: makeBody(values) });
-        form.reset();
+        if (method === "POST") form.reset();
         setMessage({ ok: true, text: "Saved." });
         setRevision(value => value + 1);
       } catch (err) { setMessage({ ok: false, text: errorText(err) }); }
       finally { setBusy(false); }
     };
+  }
+  async function updatePlanStatus(plan, status) {
+    if (busy) return;
+    const previous = plan.status;
+    setBusy(true);
+    setData(current => current ? {
+      ...current,
+      plans: current.plans.map(item => item.id === plan.id ? { ...item, status } : item),
+    } : current);
+    try {
+      const updated = await api("/treatment-plans/" + plan.id + "/", { method: "PATCH", body: { status } });
+      setData(current => current ? {
+        ...current,
+        plans: current.plans.map(item => item.id === plan.id ? updated : item),
+      } : current);
+      setMessage({ ok: true, text: "Saved." });
+    } catch (err) {
+      setData(current => current ? {
+        ...current,
+        plans: current.plans.map(item => item.id === plan.id ? { ...item, status: previous } : item),
+      } : current);
+      setMessage({ ok: false, text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
   }
   function visit(v) {
     return { patient, notes: v.notes, appointment: v.appointment || null,
@@ -215,9 +252,7 @@ function Chart({ me, patient, clinician }) {
       <h3>Treatment plans</h3>
       <Table head={["Type","Description","Dates","Status"]} rows={plans.map(p =>
         <tr key={p.id}><td>{p.type}</td><td>{p.description}</td><td>{p.start_date} – {p.end_date || "ongoing"}</td>
-          <td>{clinician ? <form onSubmit={submit("/treatment-plans/" + p.id + "/", v => v, "PATCH")}>
-            <select aria-label="Plan status" name="status" key={p.status} defaultValue={p.status}>{["active","completed","cancelled"].map(s => <option key={s}>{s}</option>)}</select>
-            <button disabled={busy}>Update</button></form> : p.status}</td></tr>)} />
+          <td>{clinician ? <PlanStatusForm plan={p} busy={busy} onUpdate={updatePlanStatus} /> : p.status}</td></tr>)} />
       <h3>Orders and results</h3>
       <Table head={["Type","Description","Status","Results"]} rows={orders.map(o =>
         <tr key={o.id}><td>{o.order_type}</td><td>{o.description}</td><td>{o.status}</td>

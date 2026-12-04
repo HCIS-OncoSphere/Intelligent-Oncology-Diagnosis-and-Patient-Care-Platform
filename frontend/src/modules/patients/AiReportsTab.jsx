@@ -41,6 +41,7 @@ export function AiReportsTab({ reports, cdssAvailable, onOpenStudy }) {
             empty="No AI reports have been generated for this patient yet."
             rows={reports.map((r) => {
               const conf = topConfidence(r);
+              const status = String(r.status || r.review_status || "pending").toLowerCase();
               return (
                 <tr key={r.id}>
                   <td>{fmtDate(r.created_at)}</td>
@@ -56,7 +57,7 @@ export function AiReportsTab({ reports, cdssAvailable, onOpenStudy }) {
                       </span>
                     ) : "—"}
                   </td>
-                  <td><Badge s={r.status || "pending"} /></td>
+                  <td><Badge s={status} /></td>
                   <td>
                     {r.study && (
                       <button type="button" className="sm" onClick={() => onOpenStudy(r.study)}>

@@ -28,7 +28,7 @@ export function RecordsTab({ chart, error, onReload }) {
         head={["Visit date", "Doctor", "Notes", "Diagnoses (ICD-10)", "Prescriptions", "Follow-up"]}
         empty="No clinical visits recorded for this patient yet."
         rows={visits.map((r) => {
-          const dx = (r.diagnoses || []).map((d) => `${d.icd10_code}${d.description ? ` ${d.description}` : ""}`).join(", ");
+          const diagnoses = r.diagnoses || [];
           const rx = (r.prescriptions || [])
             .map((p) => [p.medication, p.dosage, p.frequency, p.duration].filter(Boolean).join(" · "))
             .join("; ");
@@ -40,7 +40,19 @@ export function RecordsTab({ chart, error, onReload }) {
               </td>
               <td>{r.doctor_name || "—"}</td>
               <td>{r.notes || "—"}</td>
-              <td>{dx || "—"}</td>
+              <td>
+                {diagnoses.length ? (
+                  <div className="pc-dx-list">
+                    {diagnoses.map((d) => (
+                      <div key={d.icd10_code}>
+                        {d.is_primary ? <strong>{d.icd10_code}</strong> : d.icd10_code}
+                        {d.description ? ` ${d.description}` : ""}
+                        {d.is_primary && <span className="pc-pill accent" style={{ marginLeft: 6 }}>Primary</span>}
+                      </div>
+                    ))}
+                  </div>
+                ) : "—"}
+              </td>
               <td>{rx || "—"}</td>
               <td>
                 {r.follow_up_recommendation || "—"}
