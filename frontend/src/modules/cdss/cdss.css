@@ -80,6 +80,55 @@
   min-width: 140px;
 }
 
+.cdss-slice-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #000;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.cdss-slice-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  user-select: none;
+}
+
+.cdss-slice-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #130e22;
+  border-top: 1px solid #2b2144;
+  color: #e4dcf5;
+  font-size: .82rem;
+}
+
+.cdss-slice-controls input[type="range"] {
+  flex: 1;
+  min-width: 120px;
+  min-height: 24px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  accent-color: #fb923c;
+}
+
+.cdss-slice-controls select {
+  background: #1d1633;
+  color: #e4dcf5;
+  border-color: #362958;
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: .8rem;
+}
+
 @media (max-width: 980px) {
   .cdss-grid {
     grid-template-columns: 1fr;

@@ -190,3 +190,25 @@ class CdssTests(AccountsTestBase):
         self.assertEqual(f["approx_diameter_mm"], 10.0)
         self.assertIn("box_px", f["location_json"])
         self.assertIn("box_pct", f["location_json"])
+
+    def test_slice_image_endpoint_permissions_and_rendering(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        with patch("cdss.inference._libs_ready", return_value=False):
+            rep = self.client.post("/api/cdss/reports/analyze/", {"study": self.study}, format="json").data
+
+        # When mocked rendering succeeds, returns PNG with slice headers
+        fake_meta = {"slice_index": 102, "total_slices": 141, "instance_number": 39, "width": 512, "height": 512}
+        with patch("cdss.views.resolve_dicom_dir_for_study", return_value="D:/fake/series"), \
+             patch("cdss.views.render_dicom_slice_png", return_value=(b"\x89PNG\r\n\x1a\n", fake_meta)):
+            res = self.client.get(f"/api/cdss/reports/{rep['id']}/slice-image/?slice=102&wl=-600&ww=1500")
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res["Content-Type"], "image/png")
+            self.assertEqual(res["X-Slice-Index"], "102")
+            self.assertEqual(res["X-Total-Slices"], "141")
+
+        # Patients cannot fetch slice images via staff CDSS endpoint
+        self.login_user("patient_test", self.PT_PW)
+        self.assertEqual(
+            self.client.get(f"/api/cdss/reports/{rep['id']}/slice-image/?slice=102").status_code,
+            403,
+        )

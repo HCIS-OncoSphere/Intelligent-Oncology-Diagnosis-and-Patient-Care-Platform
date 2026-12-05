@@ -2,6 +2,7 @@ import importlib.util
 import threading
 
 from django.db import close_old_connections, transaction
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -11,8 +12,9 @@ from accounts.permissions import IsAdminRole, IsStaffRole
 from imaging.models import ImagingStudy
 from records.models import MedicalRecord
 
-from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, resolve_threshold, run_inference
+from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, resolve_dicom_dir_for_study, resolve_threshold, run_inference
 from .models import AIFinding, AIModel, AIReport, AIReportReview
+from .preprocessing import find_series_dirs, render_dicom_slice_png
 
 
 class AIModelSerializer(serializers.ModelSerializer):
@@ -311,3 +313,42 @@ class ReportViewSet(viewsets.ModelViewSet):
         )
         rep = self.get_queryset().get(pk=rep.pk)
         return Response(ReportSerializer(rep).data)
+
+    @action(detail=True, methods=["get"], url_path="slice-image")
+    def slice_image(self, request, pk=None):
+        """Render a single axial DICOM slice as PNG for AI box inspection (never modifies originals)."""
+        rep = self.get_object()
+        try:
+            slice_idx = int(request.query_params.get("slice", 0))
+            wl = float(request.query_params.get("wl", -600))
+            ww = float(request.query_params.get("ww", 1500))
+        except ValueError:
+            return Response({"detail": "Invalid slice, wl, or ww parameter."}, status=400)
+
+        dicom_dir = resolve_dicom_dir_for_study(rep.study)
+        source_tag = "study"
+        if not dicom_dir:
+            pilot_dir = DEFAULT_DICOM_ROOT / "LIDC-IDRI-0229"
+            if pilot_dir.exists():
+                dirs = find_series_dirs(pilot_dir)
+                if dirs:
+                    dicom_dir = dirs[0]
+                    source_tag = "pilot-LIDC-IDRI-0229"
+
+        if not dicom_dir:
+            return Response({"detail": "Local DICOM series not available on this host."}, status=404)
+
+        try:
+            png_bytes, meta = render_dicom_slice_png(dicom_dir, slice_index=slice_idx, wl=wl, ww=ww)
+        except Exception as exc:
+            return Response({"detail": f"Unable to render DICOM slice: {exc}"}, status=500)
+
+        resp = HttpResponse(png_bytes, content_type="image/png")
+        resp["X-Total-Slices"] = str(meta["total_slices"])
+        resp["X-Slice-Index"] = str(meta["slice_index"])
+        resp["X-Instance-Number"] = str(meta["instance_number"])
+        resp["X-Image-Width"] = str(meta["width"])
+        resp["X-Image-Height"] = str(meta["height"])
+        resp["X-CDSS-Dicom-Source"] = source_tag
+        resp["Cache-Control"] = "private, max-age=60"
+        return resp

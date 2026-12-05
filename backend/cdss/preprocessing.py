@@ -168,6 +168,54 @@ def prepare_mpr_volume(series_dir, isotropic_spacing=(1.0, 1.0, 1.0), hu_window=
     }
 
 
+def render_dicom_slice_png(series_dir, slice_index=0, wl=-600.0, ww=1500.0):
+    """Render a single axial DICOM slice to 8-bit PNG bytes using CT Window/Level.
+
+    Original DICOM files are only read and never altered.
+    """
+    import io
+    from PIL import Image
+
+    np, pydicom, _ = _require_imaging_libs()
+    files = glob.glob(os.path.join(str(series_dir), "*.dcm"))
+    if not files:
+        raise FileNotFoundError(f"No DICOM (.dcm) files found in {series_dir}")
+
+    pairs = []
+    for f in files:
+        ds_head = pydicom.dcmread(f, stop_before_pixels=True)
+        z = float(getattr(ds_head, "ImagePositionPatient", [0.0, 0.0, 0.0])[2])
+        pairs.append((z, f, ds_head))
+    pairs.sort(key=lambda item: item[0])
+
+    total = len(pairs)
+    k = max(0, min(total - 1, int(slice_index)))
+    _, path, _ = pairs[k]
+
+    ds = pydicom.dcmread(path)
+    arr = ds.pixel_array.astype(np.float32)
+    slope = float(getattr(ds, "RescaleSlope", 1.0))
+    intercept = float(getattr(ds, "RescaleIntercept", 0.0))
+    hu = arr * slope + intercept
+
+    lo = float(wl) - float(ww) / 2.0
+    hi = float(wl) + float(ww) / 2.0
+    scaled = np.clip((hu - lo) / max(1.0, hi - lo), 0.0, 1.0)
+    img_u8 = (scaled * 255.0).astype(np.uint8)
+
+    buf = io.BytesIO()
+    Image.fromarray(img_u8, mode="L").save(buf, format="PNG")
+    meta = {
+        "slice_index": k,
+        "total_slices": total,
+        "instance_number": int(getattr(ds, "InstanceNumber", k + 1)),
+        "sop_instance_uid": str(getattr(ds, "SOPInstanceUID", "")),
+        "width": int(img_u8.shape[1]),
+        "height": int(img_u8.shape[0]),
+    }
+    return buf.getvalue(), meta
+
+
 def world_boxes_to_findings(
     boxes_mm,
     scores,

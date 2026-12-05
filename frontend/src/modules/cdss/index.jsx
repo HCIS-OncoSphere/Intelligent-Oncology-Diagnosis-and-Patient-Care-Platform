@@ -31,6 +31,191 @@ function toViewerOverlays(findings = [], activeSlice = null) {
     .filter(Boolean);
 }
 
+const WINDOWS = [
+  { id: "lung", label: "Lung (-600 / 1500)", wl: -600, ww: 1500 },
+  { id: "soft", label: "Mediastinum (40 / 400)", wl: 40, ww: 400 },
+  { id: "bone", label: "Bone (400 / 1800)", wl: 400, ww: 1800 },
+];
+
+function SlicePreviewViewer({ report, studyObj, activeSlice, onSelectSlice }) {
+  const [mode, setMode] = useState("slice"); // "slice" | "cornerstone"
+  const [winId, setWinId] = useState("lung");
+  const [showBoxes, setShowBoxes] = useState(true);
+  const [imgUrl, setImgUrl] = useState(null);
+  const [meta, setMeta] = useState({ total: 0, slice: activeSlice ?? 0, instance: null, source: "" });
+  const [unavailable, setUnavailable] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const currentSlice = activeSlice ?? meta.slice ?? 0;
+  const win = WINDOWS.find((w) => w.id === winId) || WINDOWS[0];
+  const overlays = toViewerOverlays(report.findings, currentSlice);
+
+  useEffect(() => {
+    if (mode !== "slice") return;
+    let alive = true;
+    let createdUrl = null;
+    setLoading(true);
+    setUnavailable(false);
+
+    const token = localStorage.getItem("access");
+    const url = `/api/cdss/reports/${report.id}/slice-image/?slice=${currentSlice}&wl=${win.wl}&ww=${win.ww}`;
+    fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        const total = Number(res.headers.get("X-Total-Slices") || 0);
+        const sl = Number(res.headers.get("X-Slice-Index") || currentSlice);
+        const inst = res.headers.get("X-Instance-Number");
+        const src = res.headers.get("X-CDSS-Dicom-Source") || "";
+        const blob = await res.blob();
+        createdUrl = URL.createObjectURL(blob);
+        if (!alive) {
+          URL.revokeObjectURL(createdUrl);
+          return;
+        }
+        setImgUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return createdUrl;
+        });
+        setMeta({ total, slice: sl, instance: inst, source: src });
+      })
+      .catch(() => {
+        if (alive) setUnavailable(true);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [report.id, currentSlice, win.wl, win.ww, mode]);
+
+  useEffect(() => () => {
+    if (imgUrl) URL.revokeObjectURL(imgUrl);
+  }, []);
+
+  if (mode === "cornerstone" || unavailable) {
+    return (
+      <>
+        {!unavailable && (
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+            <button type="button" className="sm" onClick={() => setMode("slice")}>
+              Switch to CT Slice Preview
+            </button>
+          </div>
+        )}
+        <EmbeddedDicomViewer
+          study={studyObj}
+          readOnly={false}
+          overlays={toViewerOverlays(report.findings, activeSlice)}
+          activeSlice={activeSlice}
+        />
+      </>
+    );
+  }
+
+  return (
+    <section className="dv-shell" aria-label="CT Slice Preview with AI boxes">
+      <header className="dv-bar">
+        <div className="dv-title">
+          <Icon name="image" size={18} />
+          <strong>CT · {studyObj.body_part || "Chest"} · Slice #{meta.slice}</strong>
+          <small>
+            {meta.total ? `of ${meta.total}` : ""}
+            {meta.instance ? ` · Inst ${meta.instance}` : ""}
+            {meta.source === "pilot-LIDC-IDRI-0229" ? " · LIDC-IDRI-0229" : ""}
+          </small>
+        </div>
+        <div className="dv-tools">
+          <button
+            type="button"
+            className={`sm ${showBoxes ? "primary" : ""}`}
+            onClick={() => setShowBoxes((v) => !v)}
+          >
+            {showBoxes ? "Hide AI boxes" : "Show AI boxes"} ({overlays.length})
+          </button>
+          <button type="button" className="sm" onClick={() => setMode("cornerstone")}>
+            Cornerstone3D Mount
+          </button>
+        </div>
+      </header>
+
+      <div className="cdss-slice-frame">
+        {imgUrl ? (
+          <img
+            src={imgUrl}
+            alt={`CT slice ${meta.slice} with AI nodule overlay`}
+            className="cdss-slice-img"
+          />
+        ) : (
+          <div className="dv-status">{loading ? "Rendering DICOM slice…" : "Preparing DICOM slice…"}</div>
+        )}
+
+        <div className="dv-corner dv-tl">
+          <span>{report.patient_name || "Patient"}</span>
+          <span>{report.patient_mrn || ""}</span>
+        </div>
+        <div className="dv-corner dv-tr">
+          <span>WL {win.wl} / WW {win.ww}</span>
+          <span>Slice #{meta.slice}</span>
+        </div>
+
+        {showBoxes && overlays.length > 0 && (
+          <svg className="dv-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="AI finding overlays">
+            {overlays.map((box, i) => (
+              <g key={box.id || i}>
+                <rect x={box.x} y={box.y} width={box.w} height={box.h} className="dv-overlay-rect" />
+                <text x={box.x + 1} y={Math.max(4, box.y - 1.2)} className="dv-overlay-label">
+                  {box.label}{box.confidence != null ? ` ${Math.round(box.confidence * 100)}%` : ""}
+                </text>
+              </g>
+            ))}
+          </svg>
+        )}
+
+        <div className="dv-corner dv-bl">
+          <span>{overlays.length ? `${overlays.length} AI box(es) on slice` : "No boxes on this slice"}</span>
+        </div>
+        <div className="dv-corner dv-br">
+          <span>{loading ? "LOADING…" : "DICOM SLICE"}</span>
+        </div>
+      </div>
+
+      <div className="cdss-slice-controls">
+        <button
+          type="button"
+          className="sm"
+          disabled={currentSlice <= 0}
+          onClick={() => onSelectSlice(Math.max(0, currentSlice - 1))}
+        >
+          ◀ Prev
+        </button>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(0, (meta.total || 141) - 1)}
+          value={currentSlice}
+          onChange={(e) => onSelectSlice(Number(e.target.value))}
+          aria-label="Slice index"
+        />
+        <button
+          type="button"
+          className="sm"
+          disabled={meta.total > 0 && currentSlice >= meta.total - 1}
+          onClick={() => onSelectSlice(currentSlice + 1)}
+        >
+          Next ▶
+        </button>
+        <select value={winId} onChange={(e) => setWinId(e.target.value)} aria-label="CT window preset">
+          {WINDOWS.map((w) => (
+            <option key={w.id} value={w.id}>{w.label}</option>
+          ))}
+        </select>
+      </div>
+    </section>
+  );
+}
+
 function ReportDetail({ report, studies, onReviewed }) {
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState(report.summary || "");
@@ -97,7 +282,6 @@ function ReportDetail({ report, studies, onReviewed }) {
   };
 
   const pending = report.status === "pending_review" && report.job_status === "completed";
-  const overlays = toViewerOverlays(report.findings, activeSlice);
   const slices = [...new Set((report.findings || []).map((f) => f.slice_index).filter((x) => x != null))];
 
   return (
@@ -279,11 +463,11 @@ function ReportDetail({ report, studies, onReviewed }) {
             </div>
           </div>
         )}
-        <EmbeddedDicomViewer
-          study={studyObj}
-          readOnly={false}
-          overlays={overlays}
+        <SlicePreviewViewer
+          report={report}
+          studyObj={studyObj}
           activeSlice={activeSlice}
+          onSelectSlice={setActiveSlice}
         />
       </div>
     </div>
