@@ -1,0 +1,313 @@
+import importlib.util
+import threading
+
+from django.db import close_old_connections, transaction
+from django.utils import timezone
+from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
+
+from accounts.permissions import IsAdminRole, IsStaffRole
+from imaging.models import ImagingStudy
+from records.models import MedicalRecord
+
+from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, resolve_threshold, run_inference
+from .models import AIFinding, AIModel, AIReport, AIReportReview
+
+
+class AIModelSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AIModel
+        fields = "__all__"
+        read_only_fields = ["created_at"]
+
+
+class AIModelViewSet(viewsets.ModelViewSet):
+    """Staff can read the model registry; only admins register or change models."""
+
+    queryset = AIModel.objects.order_by("-id")
+    serializer_class = AIModelSerializer
+
+    def get_permissions(self):
+        return [IsStaffRole()] if self.action in ("list", "retrieve", "pipeline_status") else [IsAdminRole()]
+
+    @action(detail=False, methods=["get"], url_path="pipeline-status")
+    def pipeline_status(self, request):
+        """Report local MONAI bundle and imaging library readiness."""
+        libs = {pkg: importlib.util.find_spec(pkg) is not None for pkg in ("SimpleITK", "pydicom", "nibabel", "numpy")}
+        ai_runtime_ok = _libs_ready()
+        libs["monai"] = ai_runtime_ok
+        libs["torch"] = ai_runtime_ok
+        bundle_ready = DEFAULT_BUNDLE_DIR.exists() and (DEFAULT_BUNDLE_DIR / "models" / "model.pt").exists()
+        dicom_ready = DEFAULT_DICOM_ROOT.exists()
+        return Response({
+            "bundle_ready": bundle_ready,
+            "dicom_root_ready": dicom_ready,
+            "libs": libs,
+            "live_inference_ready": bundle_ready and dicom_ready and ai_runtime_ok,
+        })
+
+
+class FindingSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AIFinding
+        fields = [
+            "id",
+            "label",
+            "confidence",
+            "slice_index",
+            "instance_number",
+            "sop_instance_uid",
+            "approx_diameter_mm",
+            "location_json",
+            "review_status",
+            "edited_text",
+        ]
+        read_only_fields = ["review_status", "edited_text"]
+
+
+class ReviewLogSerializer(serializers.ModelSerializer):
+    reviewer_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AIReportReview
+        fields = ["id", "reviewer", "reviewer_name", "action", "comment", "created_at"]
+
+    def get_reviewer_name(self, obj):
+        return obj.reviewer.get_full_name() or obj.reviewer.username
+
+
+class ReportSerializer(serializers.ModelSerializer):
+    findings = FindingSerializer(many=True, read_only=True)
+    findings_in = FindingSerializer(many=True, write_only=True, required=False)
+    reviews = ReviewLogSerializer(many=True, read_only=True)
+    study_description = serializers.SerializerMethodField()
+    patient = serializers.IntegerField(source="study.patient_id", read_only=True)
+    patient_name = serializers.SerializerMethodField()
+    patient_mrn = serializers.CharField(source="study.patient.mrn", read_only=True)
+    model_name = serializers.CharField(source="model.name", read_only=True)
+    model_version = serializers.CharField(source="model.version_tag", read_only=True)
+    confidence = serializers.FloatField(source="overall_confidence", read_only=True)
+    reviewed_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AIReport
+        fields = [
+            "id",
+            "study",
+            "study_description",
+            "patient",
+            "patient_name",
+            "patient_mrn",
+            "model",
+            "model_name",
+            "model_version",
+            "record",
+            "status",
+            "job_status",
+            "overall_confidence",
+            "confidence",
+            "confidence_threshold",
+            "summary",
+            "heatmap_path",
+            "error_message",
+            "reviewed_by",
+            "reviewed_by_name",
+            "reviewed_at",
+            "created_at",
+            "findings",
+            "findings_in",
+            "reviews",
+        ]
+        read_only_fields = [
+            "status",
+            "job_status",
+            "error_message",
+            "reviewed_by",
+            "reviewed_at",
+            "created_at",
+        ]
+
+    def get_study_description(self, obj):
+        if obj.study.description:
+            return obj.study.description
+        parts = [obj.study.modality, obj.study.body_part]
+        return " · ".join(p for p in parts if p) or f"Study #{obj.study_id}"
+
+    def get_patient_name(self, obj):
+        u = obj.study.patient.user
+        return u.get_full_name() or u.username
+
+    def get_reviewed_by_name(self, obj):
+        if not obj.reviewed_by:
+            return None
+        return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+
+    @transaction.atomic
+    def create(self, data):
+        fs = data.pop("findings_in", [])
+        rep = AIReport.objects.create(**data)  # always starts as pending_review
+        for f in fs:
+            AIFinding.objects.create(report=rep, **f)
+        return rep
+
+
+class AnalyzeIn(serializers.Serializer):
+    study = serializers.PrimaryKeyRelatedField(queryset=ImagingStudy.objects.all())
+    model = serializers.PrimaryKeyRelatedField(queryset=AIModel.objects.all(), required=False, allow_null=True)
+    threshold = serializers.FloatField(min_value=0.0, max_value=1.0, required=False)
+    async_run = serializers.BooleanField(required=False, default=False)
+    dicom_dir = serializers.CharField(required=False, allow_blank=True)
+
+
+class ReviewIn(serializers.Serializer):
+    action = serializers.ChoiceField(choices=["accept", "reject", "edit"])
+    comment = serializers.CharField(required=False, allow_blank=True)
+    summary = serializers.CharField(required=False, allow_blank=True)
+    finding_edits = serializers.ListField(child=serializers.DictField(), required=False)
+    record = serializers.PrimaryKeyRelatedField(queryset=MedicalRecord.objects.all(), required=False, allow_null=True)
+
+
+def _execute_background_inference(report_id, threshold, dicom_dir):
+    close_old_connections()
+    try:
+        rep = AIReport.objects.select_related("study", "model").get(pk=report_id)
+        out = run_inference(rep.study, rep.model, threshold=threshold, dicom_dir=dicom_dir or None)
+        with transaction.atomic():
+            rep.overall_confidence = out["overall_confidence"]
+            rep.confidence_threshold = out["confidence_threshold"]
+            rep.summary = out["summary"]
+            rep.job_status = AIReport.JobStatus.COMPLETED
+            rep.save(update_fields=["overall_confidence", "confidence_threshold", "summary", "job_status"])
+            for f in out["findings"]:
+                AIFinding.objects.create(report=rep, **f)
+    except Exception as exc:
+        AIReport.objects.filter(pk=report_id).update(
+            job_status=AIReport.JobStatus.FAILED,
+            error_message=str(exc)[:1000],
+            summary=f"Background AI inference failed: {exc}",
+        )
+    finally:
+        close_old_connections()
+
+
+class ReportViewSet(viewsets.ModelViewSet):
+    """AI reports stay Pending Review until a clinician accepts, edits or rejects them (F15/F16)."""
+
+    serializer_class = ReportSerializer
+    permission_classes = [IsStaffRole]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = (
+            AIReport.objects.select_related("study", "study__patient__user", "model", "reviewed_by")
+            .prefetch_related("findings", "reviews__reviewer")
+            .order_by("-id")
+        )
+        sid = self.request.query_params.get("study")
+        pid = self.request.query_params.get("patient")
+        st = self.request.query_params.get("status")
+        if sid:
+            qs = qs.filter(study_id=sid)
+        if pid:
+            qs = qs.filter(study__patient_id=pid)
+        if st:
+            qs = qs.filter(status=st)
+        return qs
+
+    @action(detail=False, methods=["post"])
+    def analyze(self, request):
+        """Run lung nodule detection on a study and store results as Pending Review."""
+        s = AnalyzeIn(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = s.validated_data
+
+        model = d.get("model") or AIModel.objects.order_by("-id").first()
+        if model is None:
+            return Response({"detail": "No AI model registered yet."}, status=400)
+
+        study = d["study"]
+        thresh = resolve_threshold(model=model, explicit=d.get("threshold"))
+        dicom_dir = (d.get("dicom_dir") or "").strip() or None
+
+        if d.get("async_run"):
+            rep = AIReport.objects.create(
+                study=study,
+                model=model,
+                job_status=AIReport.JobStatus.RUNNING,
+                confidence_threshold=thresh,
+                summary="AI inference is running in the background. Refresh shortly for findings.",
+            )
+            t = threading.Thread(
+                target=_execute_background_inference,
+                args=(rep.id, thresh, dicom_dir),
+                daemon=True,
+            )
+            t.start()
+            return Response(ReportSerializer(rep).data, status=202)
+
+        with transaction.atomic():
+            out = run_inference(study, model, threshold=thresh, dicom_dir=dicom_dir)
+            rep = AIReport.objects.create(
+                study=study,
+                model=model,
+                job_status=AIReport.JobStatus.COMPLETED,
+                overall_confidence=out["overall_confidence"],
+                confidence_threshold=out["confidence_threshold"],
+                summary=out["summary"],
+            )
+            for f in out["findings"]:
+                AIFinding.objects.create(report=rep, **f)
+
+        return Response(ReportSerializer(rep).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def review(self, request, pk=None):
+        """Clinician review endpoint: accept, edit, or reject an AI report."""
+        rep = self.get_object()
+        if rep.job_status in (AIReport.JobStatus.QUEUED, AIReport.JobStatus.RUNNING):
+            return Response({"detail": "AI inference is still running."}, status=400)
+        if rep.status != AIReport.Status.PENDING:
+            return Response({"detail": f"Report already {rep.status}."}, status=400)
+
+        s = ReviewIn(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = s.validated_data
+
+        record = d.get("record")
+        if record and record.patient_id != rep.study.patient_id:
+            return Response({"record": ["Medical record belongs to a different patient."]}, status=400)
+
+        if d["action"] == "edit":
+            if not d.get("finding_edits") and "summary" not in d:
+                return Response({"detail": "Provide finding_edits and/or summary when editing."}, status=400)
+            for e in d.get("finding_edits", []):
+                AIFinding.objects.filter(report=rep, pk=e.get("finding")).update(
+                    edited_text=e.get("edited_text", ""),
+                    review_status="edited",
+                )
+            if "summary" in d:
+                rep.summary = d["summary"]
+            rep.status = AIReport.Status.EDITED
+        elif d["action"] == "accept":
+            rep.findings.update(review_status="accepted")
+            rep.status = AIReport.Status.ACCEPTED
+        else:
+            rep.findings.update(review_status="rejected")
+            rep.status = AIReport.Status.REJECTED
+
+        if record and d["action"] in ("accept", "edit"):
+            rep.record = record
+
+        rep.reviewed_by = request.user
+        rep.reviewed_at = timezone.now()
+        rep.save()
+        AIReportReview.objects.create(
+            report=rep,
+            reviewer=request.user,
+            action=d["action"],
+            comment=d.get("comment", ""),
+        )
+        rep = self.get_queryset().get(pk=rep.pk)
+        return Response(ReportSerializer(rep).data)

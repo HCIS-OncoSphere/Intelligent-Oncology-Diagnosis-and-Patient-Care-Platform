@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     "records",
     "integration.apps.IntegrationConfig",
     "administration",
+    "cdss",
 ]
 
 MIDDLEWARE = [
@@ -252,3 +253,8 @@ ORTHANC_URL = os.getenv("ORTHANC_URL", "http://localhost:8042")
 # Set this in backend/.env (never commit it). Optional: if set, the Google ID
 # token's audience is checked against it so only your app's tokens are accepted.
 GOOGLE_OAUTH_CLIENT_ID = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "")
+
+# CDSS (AI inference) configuration (defaults to local D:/onco-ai if present)
+CDSS_BUNDLE_DIR = os.getenv("CDSS_BUNDLE_DIR", "D:/onco-ai/models/lung_nodule_ct_detection")
+CDSS_DICOM_ROOT = os.getenv("CDSS_DICOM_ROOT", "D:/onco-ai/data/raw/lidc_idri")
+CDSS_CONFIDENCE_THRESHOLD = float(os.getenv("CDSS_CONFIDENCE_THRESHOLD", "0.5"))

@@ -18,6 +18,7 @@ urlpatterns = [
     path("api/reports/", include("reports.urls")),
     path("api/", include("integration.urls")),
     path("api/", include("administration.urls")),
+    path("api/", include("cdss.urls")),
     path("api/", include(router.urls)),
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
     path("api/docs/", SpectacularSwaggerView.as_view(url_name="schema")),

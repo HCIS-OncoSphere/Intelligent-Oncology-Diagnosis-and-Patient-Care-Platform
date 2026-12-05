@@ -1,0 +1,12 @@
+# Optional heavy AI/DICOM inference dependencies (Python 3.10+)
+# Install only on machines running live MONAI inference and DICOM volume preprocessing:
+#   pip install -r backend/requirements-ai.txt
+# Without these, the backend still serves CDSS APIs using verified pilot outputs.
+numpy>=1.24,<2.0
+pydicom>=2.4
+SimpleITK>=2.3
+nibabel>=5.2
+torch>=2.1
+torchvision>=0.16
+monai>=1.3
+pytorch-ignite>=0.4.11

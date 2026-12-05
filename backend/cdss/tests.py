@@ -1,0 +1,192 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from accounts.testing import AccountsTestBase
+from cdss.models import AIModel, AIReport
+from cdss.preprocessing import world_boxes_to_findings
+
+
+class CdssTests(AccountsTestBase):
+    ADMIN_PW = "AdminPassword123!"
+    DR_PW = "DoctorPassword123!"
+    PT_PW = "PatientPassword123!"
+
+    def setUp(self):
+        super().setUp()
+        self.login_user("dr_salma_test", self.DR_PW)
+        self.study = self.client.post(
+            "/api/imaging/studies/",
+            {
+                "patient": self.patient_profile_1.id,
+                "orthanc_study_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.118873832573622894386164980989",
+                "modality": "CT",
+                "body_part": "Chest",
+                "description": "LIDC-IDRI-0229 Chest CT",
+                "study_date": "2026-11-10",
+            },
+            format="json",
+        ).data["id"]
+
+        self.study_p2 = self.client.post(
+            "/api/imaging/studies/",
+            {
+                "patient": self.patient_profile_2.id,
+                "orthanc_study_uid": "1.2.840.10008.2",
+                "modality": "CT",
+                "body_part": "Lung",
+                "study_date": "2026-11-12",
+            },
+            format="json",
+        ).data["id"]
+
+        self.login_user("admin_test", self.ADMIN_PW)
+        self.model = self.client.post(
+            "/api/cdss/models/",
+            {
+                "name": "lung_nodule_ct_detection",
+                "version_tag": "v0.6.9",
+                "framework": "MONAI",
+                "dataset_name": "LUNA16 / LIDC-IDRI",
+                "license": "Apache-2.0",
+                "confidence_threshold": 0.5,
+                "split_info": {"train": 14, "val": 3, "test": 3, "split_unit": "patient"},
+                "metrics_json": {"mAP": 0.852, "AP": 0.858, "AR": 1.0},
+            },
+            format="json",
+        ).data["id"]
+
+    def test_only_admin_registers_models(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        r = self.client.post(
+            "/api/cdss/models/",
+            {"name": "x", "version_tag": "v9", "framework": "TF", "dataset_name": "d"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.client.get("/api/cdss/models/").status_code, 200)
+        self.assertEqual(self.client.get("/api/cdss/models/pipeline-status/").status_code, 200)
+
+    def test_analyze_creates_pending_report_then_accept(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        with patch("cdss.inference._libs_ready", return_value=False):
+            rep = self.client.post(
+                "/api/cdss/reports/analyze/",
+                {"study": self.study},
+                format="json",
+            )
+        self.assertEqual(rep.status_code, 201)
+        self.assertEqual(rep.data["status"], "pending_review")
+        self.assertEqual(rep.data["job_status"], "completed")
+        self.assertEqual(rep.data["model_version"], "v0.6.9")
+        self.assertTrue(rep.data["findings"])
+        first_finding = rep.data["findings"][0]
+        self.assertIn("box_px", first_finding["location_json"])
+        self.assertIn("box_pct", first_finding["location_json"])
+
+        done = self.client.post(
+            f"/api/cdss/reports/{rep.data['id']}/review/",
+            {"action": "accept", "comment": "Confirmed right upper lobe nodule."},
+            format="json",
+        )
+        self.assertEqual(done.status_code, 200)
+        self.assertEqual(done.data["status"], "accepted")
+        self.assertEqual(done.data["findings"][0]["review_status"], "accepted")
+
+        # Second review on already-reviewed report is blocked
+        second = self.client.post(
+            f"/api/cdss/reports/{rep.data['id']}/review/",
+            {"action": "reject"},
+            format="json",
+        )
+        self.assertEqual(second.status_code, 400)
+
+    def test_edit_requires_changes_and_patients_have_no_access(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        with patch("cdss.inference._libs_ready", return_value=False):
+            rep = self.client.post(
+                "/api/cdss/reports/analyze/",
+                {"study": self.study},
+                format="json",
+            ).data
+
+        # Edit with no summary/finding_edits returns 400
+        self.assertEqual(
+            self.client.post(
+                f"/api/cdss/reports/{rep['id']}/review/",
+                {"action": "edit"},
+                format="json",
+            ).status_code,
+            400,
+        )
+
+        fid = rep["findings"][0]["id"]
+        ok = self.client.post(
+            f"/api/cdss/reports/{rep['id']}/review/",
+            {
+                "action": "edit",
+                "summary": "Clinician adjusted primary nodule measurement.",
+                "finding_edits": [{"finding": fid, "edited_text": "Benign granuloma 14mm"}],
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.data["status"], "edited")
+        self.assertEqual(ok.data["findings"][0]["edited_text"], "Benign granuloma 14mm")
+
+        # Patients cannot read unreviewed/internal AI reports endpoint
+        self.login_user("patient_test", self.PT_PW)
+        self.assertEqual(self.client.get("/api/cdss/reports/").status_code, 403)
+
+    def test_patient_and_study_filtering_and_reports_summary(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        with patch("cdss.inference._libs_ready", return_value=False):
+            r1 = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "threshold": 0.99}, format="json").data
+            r2 = self.client.post("/api/cdss/reports/analyze/", {"study": self.study_p2}, format="json").data
+
+        # Higher threshold keeps only >= 0.99 findings
+        self.assertTrue(all(f["confidence"] >= 0.99 for f in r1["findings"]))
+
+        # Patient filter used by Amira's Unified Patient Chart
+        p1_reports = self.client.get(f"/api/cdss/reports/?patient={self.patient_profile_1.id}").data
+        self.assertEqual(len(p1_reports), 1)
+        self.assertEqual(p1_reports[0]["id"], r1["id"])
+
+        # Accept one and reject one, then check Reports SummaryView metrics
+        self.client.post(f"/api/cdss/reports/{r1['id']}/review/", {"action": "accept"}, format="json")
+        self.client.post(f"/api/cdss/reports/{r2['id']}/review/", {"action": "reject"}, format="json")
+
+        summary = self.client.get("/api/reports/summary/").data
+        self.assertTrue(summary["modules"]["cdss"])
+        self.assertEqual(summary["ai_reports_total"], 2)
+        self.assertEqual(summary["ai_reports_reviewed"], 2)
+        self.assertEqual(summary["ai_acceptance_rate"], 0.5)
+
+    def test_analyze_without_model_fails(self):
+        AIModel.objects.all().delete()
+        self.login_user("dr_salma_test", self.DR_PW)
+        r = self.client.post("/api/cdss/reports/analyze/", {"study": self.study}, format="json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_world_boxes_to_findings_coordinate_conversion(self):
+        headers = [
+            SimpleNamespace(ImagePositionPatient=[0.0, 0.0, -100.0], InstanceNumber=1, SOPInstanceUID="1.2.3.1"),
+            SimpleNamespace(ImagePositionPatient=[0.0, 0.0, -98.0], InstanceNumber=2, SOPInstanceUID="1.2.3.2"),
+            SimpleNamespace(ImagePositionPatient=[0.0, 0.0, -96.0], InstanceNumber=3, SOPInstanceUID="1.2.3.3"),
+        ]
+        findings = world_boxes_to_findings(
+            boxes_mm=[[10.0, 20.0, -98.1, 10.0, 10.0, 10.0], [0.0, 0.0, -96.0, 4.0, 4.0, 4.0]],
+            scores=[0.95, 0.3],
+            slice_headers=headers,
+            orig_origin=(-100.0, -100.0, -100.0),
+            orig_spacing=(0.5, 0.5, 2.0),
+            threshold=0.5,
+            image_shape_xy=(512, 512),
+        )
+        self.assertEqual(len(findings), 1)
+        f = findings[0]
+        self.assertEqual(f["slice_index"], 1)
+        self.assertEqual(f["instance_number"], 2)
+        self.assertEqual(f["sop_instance_uid"], "1.2.3.2")
+        self.assertEqual(f["approx_diameter_mm"], 10.0)
+        self.assertIn("box_px", f["location_json"])
+        self.assertIn("box_pct", f["location_json"])

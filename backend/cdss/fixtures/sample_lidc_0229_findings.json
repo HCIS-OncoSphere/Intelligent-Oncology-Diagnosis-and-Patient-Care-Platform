@@ -1,0 +1,175 @@
+{
+  "patient_id": "LIDC-IDRI-0229",
+  "study_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.118873832573622894386164980989",
+  "series_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.173106154739244262091404659845",
+  "model": {
+    "name": "lung_nodule_ct_detection",
+    "bundle_version": "0.6.9",
+    "trained_on": "LUNA16 (derived from LIDC-IDRI)"
+  },
+  "confidence_threshold": 0.5,
+  "status": "pending_review",
+  "disclaimer": "AI suggestion only. Clinician review required.",
+  "findings": [
+    {
+      "id": 1,
+      "slice_index": 111,
+      "instance_number": 30,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.125644913908787212298081666173",
+      "box_px": {
+        "x": 175.3,
+        "y": 341.3,
+        "w": 19.9,
+        "h": 20.0
+      },
+      "approx_diameter_mm": 14.9,
+      "confidence": 1.0,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 2,
+      "slice_index": 98,
+      "instance_number": 43,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.166220753575915656109725238363",
+      "box_px": {
+        "x": 90.7,
+        "y": 236.0,
+        "w": 23.8,
+        "h": 23.9
+      },
+      "approx_diameter_mm": 18.2,
+      "confidence": 0.999,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 3,
+      "slice_index": 102,
+      "instance_number": 39,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.321231324743569835680235884183",
+      "box_px": {
+        "x": 93.0,
+        "y": 273.4,
+        "w": 14.4,
+        "h": 14.8
+      },
+      "approx_diameter_mm": 11.4,
+      "confidence": 0.998,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 4,
+      "slice_index": 93,
+      "instance_number": 48,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.216734461665145511322885537178",
+      "box_px": {
+        "x": 129.5,
+        "y": 194.7,
+        "w": 7.1,
+        "h": 7.1
+      },
+      "approx_diameter_mm": 5.5,
+      "confidence": 0.995,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 5,
+      "slice_index": 104,
+      "instance_number": 37,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.301904219088897632421199959195",
+      "box_px": {
+        "x": 345.9,
+        "y": 298.2,
+        "w": 11.1,
+        "h": 11.0
+      },
+      "approx_diameter_mm": 8.4,
+      "confidence": 0.993,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 6,
+      "slice_index": 108,
+      "instance_number": 33,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.601246039950840916522848560439",
+      "box_px": {
+        "x": 144.5,
+        "y": 351.0,
+        "w": 7.3,
+        "h": 7.3
+      },
+      "approx_diameter_mm": 5.6,
+      "confidence": 0.989,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 7,
+      "slice_index": 100,
+      "instance_number": 41,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.112973241491502509262756190067",
+      "box_px": {
+        "x": 310.2,
+        "y": 132.2,
+        "w": 7.5,
+        "h": 7.5
+      },
+      "approx_diameter_mm": 5.8,
+      "confidence": 0.736,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 8,
+      "slice_index": 96,
+      "instance_number": 45,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.904342077327584236806307133004",
+      "box_px": {
+        "x": 335.5,
+        "y": 381.0,
+        "w": 4.9,
+        "h": 5.0
+      },
+      "approx_diameter_mm": 3.7,
+      "confidence": 0.683,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 9,
+      "slice_index": 109,
+      "instance_number": 32,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.204117803715513650015961461022",
+      "box_px": {
+        "x": 124.4,
+        "y": 295.5,
+        "w": 6.7,
+        "h": 6.8
+      },
+      "approx_diameter_mm": 5.2,
+      "confidence": 0.63,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 10,
+      "slice_index": 58,
+      "instance_number": 83,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.315521184277166946385399835900",
+      "box_px": {
+        "x": 190.3,
+        "y": 184.5,
+        "w": 8.6,
+        "h": 8.7
+      },
+      "approx_diameter_mm": 6.7,
+      "confidence": 0.621,
+      "label": "nodule",
+      "review_status": "pending"
+    }
+  ]
+}
