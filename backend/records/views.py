@@ -131,7 +131,7 @@ class RecordViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
 
         visits = self.get_queryset().filter(patient=patient)
         plans = patient.plans.order_by("-start_date", "-pk")
-        orders = patient.orders.prefetch_related("results").order_by("-ordered_at", "-pk")
+        orders = patient.orders.select_related("doctor__user", "appointment").prefetch_related("results").order_by("-ordered_at", "-pk")
         return Response({
             "viewer": request.user.pk, "patient": patient.pk, "mrn": patient.mrn,
             "name": patient.user.get_full_name() or patient.user.username,
@@ -175,13 +175,45 @@ class PlanViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
         serializer.save(doctor=current_doctor(self.request))
 
 
+_IMAGING_MODALITIES = {"CT", "MR", "PT", "CR", "US", "OT"}
+
+
 class OrderSerializer(serializers.ModelSerializer):
+    doctor_name = serializers.StringRelatedField(source="doctor", read_only=True)
     results = serializers.SerializerMethodField()
 
     class Meta:
         model = ClinicalOrder
-        fields = ["id", "patient", "doctor", "order_type", "description", "status", "ordered_at", "results"]
+        fields = [
+            "id", "patient", "doctor", "doctor_name", "appointment",
+            "order_type", "modality", "body_part", "description",
+            "status", "ordered_at", "results",
+        ]
         read_only_fields = ["doctor", "status", "ordered_at"]
+
+    def validate_modality(self, value):
+        cleaned = (value or "").strip().upper()
+        if cleaned and cleaned not in _IMAGING_MODALITIES:
+            raise serializers.ValidationError(f"Use one of: {', '.join(sorted(_IMAGING_MODALITIES))}.")
+        return cleaned
+
+    def validate(self, d):
+        patient = d.get("patient", getattr(self.instance, "patient", None))
+        appointment = d.get("appointment", getattr(self.instance, "appointment", None))
+        if appointment is not None:
+            if patient is not None and appointment.patient_id != patient.id:
+                raise serializers.ValidationError({"appointment": "Appointment does not belong to this patient."})
+            if appointment.status == Appointment.Status.CANCELLED:
+                raise serializers.ValidationError({"appointment": "Cannot place an order on a cancelled appointment."})
+        if "body_part" in d:
+            d["body_part"] = (d["body_part"] or "").strip()
+        if "description" in d:
+            d["description"] = (d["description"] or "").strip()
+        if d.get("order_type") == ClinicalOrder.Type.IMAGING and not d.get("description"):
+            summary = " ".join(p for p in (d.get("modality", ""), d.get("body_part", "")) if p)
+            if summary:
+                d["description"] = summary
+        return d
 
     def get_results(self, o):
         return [{"id": r.id, "result_text": r.result_text, "reported_at": r.reported_at} for r in o.results.all()]
@@ -193,7 +225,22 @@ class OrderViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
     http_method_names = ["get", "post", "head", "options"]
 
     def get_queryset(self):
-        return self.scope(ClinicalOrder.objects.prefetch_related("results").order_by("-ordered_at"))
+        qs = self.scope(
+            ClinicalOrder.objects.select_related("doctor__user", "appointment")
+            .prefetch_related("results")
+            .order_by("-ordered_at")
+        )
+        appt = self.request.query_params.get("appointment")
+        if appt:
+            if not appt.isdigit():
+                raise serializers.ValidationError({"appointment": ["Must be a whole number."]})
+            qs = qs.filter(appointment_id=int(appt))
+        otype = self.request.query_params.get("order_type")
+        if otype:
+            if otype not in ClinicalOrder.Type.values:
+                raise serializers.ValidationError({"order_type": [f"Use one of: {', '.join(ClinicalOrder.Type.values)}."]})
+            qs = qs.filter(order_type=otype)
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(doctor=current_doctor(self.request))

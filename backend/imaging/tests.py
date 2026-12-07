@@ -45,3 +45,32 @@ class ImagingTests(BaseCase):
         self.assertTrue(r.data["patient_name"])
         row = self.c.get("/api/imaging/studies/").data[0]
         self.assertEqual(row["patient_mrn"], self.pt1.mrn)
+
+    def test_study_links_to_same_patient_appointment_and_filters(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from appointments.models import Appointment
+
+        start = timezone.now() + timedelta(days=1)
+        appt1 = Appointment.objects.create(
+            patient=self.pt1, doctor=self.doctor, booked_by=self.dr,
+            start_time=start, end_time=start + timedelta(minutes=30),
+        )
+        appt2 = Appointment.objects.create(
+            patient=self.pt2, doctor=self.doctor, booked_by=self.dr,
+            start_time=start + timedelta(hours=1), end_time=start + timedelta(hours=1, minutes=30),
+        )
+        self.as_doctor()
+        # Reject mismatched patient/appointment
+        bad = self.c.post("/api/imaging/studies/", {**self.body("1.2.840.99"), "appointment": appt2.id}, format="json")
+        self.assertEqual(bad.status_code, 400)
+
+        # Link to matching appointment and filter by ?appointment=
+        ok = self.c.post("/api/imaging/studies/", {**self.body("1.2.840.100"), "appointment": appt1.id}, format="json")
+        self.assertEqual(ok.status_code, 201)
+        self.assertEqual(ok.data["appointment"], appt1.id)
+        self.c.post("/api/imaging/studies/", self.body("1.2.840.101"), format="json")
+        rows = self.c.get(f"/api/imaging/studies/?appointment={appt1.id}").data
+        self.assertEqual([r["id"] for r in rows], [ok.data["id"]])
+        self.assertEqual(self.c.get("/api/imaging/studies/?appointment=bad").status_code, 400)
+        self.assertEqual(self.c.get("/api/imaging/studies/?patient=bad").status_code, 400)

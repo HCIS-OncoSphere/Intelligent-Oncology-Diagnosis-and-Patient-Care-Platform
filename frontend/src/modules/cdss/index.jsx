@@ -3,6 +3,7 @@
 // clinician inspects localized slice boxes and accepts, edits, or rejects.
 import { useEffect, useState } from "react";
 import { api } from "../../api.js";
+import { ConfirmDialog } from "../../shared/ConfirmDialog.jsx";
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
 import { Icon } from "../../shared/Icon.jsx";
 import { Badge, Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
@@ -216,7 +217,7 @@ function SlicePreviewViewer({ report, studyObj, activeSlice, onSelectSlice }) {
   );
 }
 
-function ReportDetail({ report, studies, onReviewed }) {
+export function ReportDetail({ report, studies, onReviewed }) {
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState(report.summary || "");
   const [comment, setComment] = useState("");
@@ -224,11 +225,13 @@ function ReportDetail({ report, studies, onReviewed }) {
   const [records, setRecords] = useState([]);
   const [recordId, setRecordId] = useState(report.record || "");
   const [activeSlice, setActiveSlice] = useState(null);
+  const [askReject, setAskReject] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({});
 
   useEffect(() => {
     setEditing(false);
+    setAskReject(false);
     setSummary(report.summary || "");
     setComment("");
     setFindingEdits({});
@@ -363,7 +366,14 @@ function ReportDetail({ report, studies, onReviewed }) {
                 <td>
                   {bx ? <small>({bx.x}, {bx.y}) {bx.w}×{bx.h}</small> : "—"}
                 </td>
-                <td><strong>{Math.round(f.confidence * 100)}%</strong></td>
+                <td>
+                  <span className="pc-conf-bar">
+                    <span className="pc-conf-track">
+                      <span className="pc-conf-fill" style={{ width: `${Math.round((f.confidence || 0) * 100)}%` }} />
+                    </span>
+                    <strong>{Math.round((f.confidence || 0) * 100)}%</strong>
+                  </span>
+                </td>
                 <td><Badge s={f.review_status} /></td>
               </tr>
             );
@@ -417,7 +427,7 @@ function ReportDetail({ report, studies, onReviewed }) {
                   <button type="button" disabled={busy} onClick={() => setEditing(true)}>
                     Edit findings / summary
                   </button>
-                  <button type="button" className="danger" disabled={busy} onClick={() => submitReview("reject")}>
+                  <button type="button" className="danger" disabled={busy} onClick={() => setAskReject(true)}>
                     Reject
                   </button>
                 </>
@@ -436,6 +446,18 @@ function ReportDetail({ report, studies, onReviewed }) {
         )}
 
         <Msg m={msg} />
+        {askReject && (
+          <ConfirmDialog
+            tone="danger"
+            icon="x"
+            title="Reject this AI report?"
+            message={`Report #${report.id} (${report.study_description}) will be marked rejected and will not be attached to the patient's medical record.`}
+            confirmLabel="Reject report"
+            cancelLabel="Keep pending"
+            onCancel={() => setAskReject(false)}
+            onConfirm={() => { setAskReject(false); submitReview("reject"); }}
+          />
+        )}
       </div>
 
       <div>

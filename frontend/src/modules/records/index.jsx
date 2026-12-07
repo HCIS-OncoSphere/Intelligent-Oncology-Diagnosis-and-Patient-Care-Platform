@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { api } from "../../api.js";
 import { Badge, Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
+import { useQueryState } from "../../shared/url.js";
 import { BookingWizard } from "../appointments/BookingWizard.jsx";
 import "./records.css";
 
@@ -269,7 +270,8 @@ function StaffRecords({ me }) {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(null);
+  const [rawSelectedId, setSelectedId] = useQueryState("patient", "");
+  const selectedId = /^\d+$/.test(rawSelectedId) ? Number(rawSelectedId) : null;
 
   useEffect(() => {
     let active = true;
@@ -282,11 +284,11 @@ function StaffRecords({ me }) {
     return () => { active = false; };
   }, [attempt]);
 
-  if (selected) return <>
-    <button type="button" className="records-back" onClick={() => setSelected(null)}>
+  if (selectedId) return <>
+    <button type="button" className="records-back" onClick={() => setSelectedId("")}>
       &larr; Change patient
     </button>
-    <Chart key={selected.id} me={me} patient={selected.id} clinician={me.role === "clinical"} />
+    <Chart key={selectedId} me={me} patient={selectedId} clinician={me.role === "clinical"} />
   </>;
 
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -319,7 +321,7 @@ function StaffRecords({ me }) {
           const name = p.name?.trim() || "Name unavailable";
           const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join("");
           return <li key={p.id}>
-            <button type="button" onClick={() => setSelected(p)}>
+            <button type="button" onClick={() => setSelectedId(String(p.id))}>
               <span className="records-initials" aria-hidden="true">{initials}</span>
               <span className="records-person"><strong>{name}</strong><small>{p.mrn}</small></span>
               <span className="records-open">Open chart <span aria-hidden="true">&rarr;</span></span>

@@ -127,6 +127,76 @@ class RecordTests(AccountsTestBase):
         self.client.force_authenticate(self.patient_user)
         self.assertEqual(self.c.post(f"/api/orders/{o.data['id']}/result/", dict(result_text="x"), format="json").status_code, 403)
 
+    def test_visit_imaging_order_links_appointment_and_validates(self):
+        from integration.models import Hl7Message
+
+        start = timezone.now() + timedelta(days=1)
+        appt = Appointment.objects.create(
+            patient=self.pt1, doctor=self.doctor, booked_by=self.dr,
+            start_time=start, end_time=start + timedelta(minutes=30), reason="Follow-up",
+        )
+        other_appt = Appointment.objects.create(
+            patient=self.patient_profile_2, doctor=self.doctor, booked_by=self.dr,
+            start_time=start + timedelta(hours=1), end_time=start + timedelta(hours=1, minutes=30),
+        )
+        cancelled_appt = Appointment.objects.create(
+            patient=self.pt1, doctor=self.doctor, booked_by=self.dr,
+            start_time=start + timedelta(hours=2), end_time=start + timedelta(hours=2, minutes=30),
+            status=Appointment.Status.CANCELLED,
+        )
+
+        self.client.force_authenticate(self.clinical_user)
+        before_orm = Hl7Message.objects.filter(message_type="ORM").count()
+        r = self.c.post(
+            "/api/orders/",
+            dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging", modality="ct", body_part="Chest"),
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["appointment"], appt.id)
+        self.assertEqual(r.data["modality"], "CT")
+        self.assertEqual(r.data["body_part"], "Chest")
+        self.assertEqual(r.data["description"], "CT Chest")
+        self.assertEqual(Hl7Message.objects.filter(message_type="ORM").count(), before_orm + 1)
+
+        # Filtering by appointment and order_type
+        filtered = self.c.get(f"/api/orders/?appointment={appt.id}&order_type=imaging")
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual([row["id"] for row in filtered.data], [r.data["id"]])
+        self.assertEqual(self.c.get("/api/orders/?appointment=abc").status_code, 400)
+        self.assertEqual(self.c.get("/api/orders/?order_type=bogus").status_code, 400)
+
+        # Patient chart returns the linked order metadata
+        chart = self.c.get(f"/api/records/chart/?patient={self.pt1.id}").data
+        self.assertEqual(chart["orders"][0]["appointment"], appt.id)
+        self.assertEqual(chart["orders"][0]["modality"], "CT")
+
+        # Reject wrong patient's appointment, cancelled appointment, invalid modality
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=other_appt.id, order_type="imaging"), format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=cancelled_appt.id, order_type="imaging"), format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging", modality="ZZ"), format="json").status_code,
+            400,
+        )
+
+        # Admin without doctor profile cannot place clinical orders; patients get 403
+        self.client.force_authenticate(self.admin_user)
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging"), format="json").status_code,
+            400,
+        )
+        self.client.force_authenticate(self.patient_user)
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging"), format="json").status_code,
+            403,
+        )
+
     def test_chart_matches_staff_selection_and_ignores_patient_override(self):
         self.client.force_authenticate(self.dr)
         for patient in (self.pt1, self.patient_profile_2):

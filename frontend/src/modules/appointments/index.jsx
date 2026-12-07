@@ -7,6 +7,7 @@ import { api } from "../../api.js";
 import { Msg, Table, useList } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
 import { PaymentDialog } from "../billing/PaymentDialog.jsx";
+import { OrderImagingDialog } from "../../shared/OrderImagingDialog.jsx";
 import { AppointmentList } from "./AppointmentList.jsx";
 import { Availability } from "./Availability.jsx";
 import { BookingWizard } from "./BookingWizard.jsx";
@@ -23,7 +24,9 @@ function Appointments({ me }) {
   const [doctors, setDoctors] = useState([]), [patients, setPatients] = useState([]), [nextFree, setNextFree] = useState(null);
   const [moving, setMoving] = useState(null), [msg, setMsg] = useState({}), [version, setVersion] = useState(0);
   const [prices, setPrices] = useState({}), [paying, setPaying] = useState(null);
+  const [orderingFor, setOrderingFor] = useState(null);
   const desk = admin; // the reception desk takes payments; doctors don't handle money
+  const canOrder = me.role === "clinical";
   const [reminders, loadReminders] = useList(staff ? "/appointments/reminders/" : "/appointments/?status=__none__");
 
   const loadDoctors = () => api("/doctors/").then(setDoctors);
@@ -56,12 +59,21 @@ function Appointments({ me }) {
 
   const startMove = (a) => { setMoving(a); setMsg({}); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const pay = (b) => setPaying({ id: b.invoice, number: b.number, total: b.total, paid: b.paid });
-  const props = { doctors, doctor, setDoctor, staff, desk, ask, onMove: startMove, onPay: pay, version };
+  const orderImaging = staff ? (a) => { setOrderingFor(a); setMsg({}); } : null;
+  const props = { doctors, doctor, setDoctor, staff, desk, canOrder, ask, onMove: startMove, onPay: pay, onOrderImaging: orderImaging, version };
 
   return (
     <>
       <Msg m={msg} />
       {popup}
+      {orderingFor && (
+        <OrderImagingDialog
+          appointment={orderingFor}
+          canOrder={canOrder}
+          onClose={() => setOrderingFor(null)}
+          onDone={(text) => { setOrderingFor(null); changed(text); }}
+        />
+      )}
       {paying && <PaymentDialog invoice={paying} staff={staff} onClose={() => setPaying(null)}
         onDone={(inv) => { setPaying(null); changed(inv.status === "paid" ? `${inv.invoice_number} is paid. The receipt is in Invoices.` : `Payment saved on ${inv.invoice_number}.`); }} />}
 

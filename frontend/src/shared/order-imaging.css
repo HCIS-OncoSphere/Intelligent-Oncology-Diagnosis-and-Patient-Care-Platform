@@ -1,0 +1,48 @@
+/* Order Imaging / Link Scan modal (shared/OrderImagingDialog.jsx) */
+dialog.oi-dialog {
+  width: min(540px, calc(100vw - 32px));
+  text-align: left;
+  padding: 22px 24px 20px;
+}
+.oi-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.oi-head h2 {
+  margin: 0 0 4px;
+  font-size: 1.2rem;
+}
+.oi-sub {
+  margin: 0;
+  color: var(--muted);
+  font-size: .88rem;
+}
+.oi-mode {
+  margin-bottom: 14px;
+}
+.oi-form label {
+  margin-bottom: 12px;
+}
+.oi-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 12px;
+}
+.oi-chips button {
+  margin: 0;
+  border-radius: 999px;
+}
+.oi-note {
+  margin: 0 0 10px;
+  font-size: .82rem;
+}
+.oi-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 14px;
+}

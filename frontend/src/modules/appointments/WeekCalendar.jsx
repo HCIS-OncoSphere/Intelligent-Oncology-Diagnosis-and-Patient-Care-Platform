@@ -1,6 +1,7 @@
 // A week at a glance: days as columns, hours as rows, each visit a block colored by status.
 // Click a block to see it and act on it. Visits at the same time (all doctors) sit side by side.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Icon } from "../../shared/Icon.jsx";
 import { Badge, useList } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
@@ -25,13 +26,13 @@ function layout(list) {
   return out;
 }
 
-function VisitDialog({ a, staff, ask, onMove, onClose }) {
+function VisitDialog({ a, staff, canOrder, ask, onMove, onOrderImaging, onClose }) {
   const ref = useRef(null);
   useEffect(() => { ref.current.showModal(); return () => ref.current?.open && ref.current.close(); }, []);
   const act = (fn) => (...args) => { onClose(); fn(...args); };
   return (
     <dialog ref={ref} className="confirm ap-visit-dialog" onClose={onClose} onClick={(e) => e.target === ref.current && onClose()}>
-      <h2>{a.patient_name}</h2>
+      <h2>{staff ? <Link to={`/patients/${a.patient}`} onClick={onClose}>{a.patient_name}</Link> : a.patient_name}</h2>
       <p>{a.patient_mrn}</p>
       <ul>
         <li><Icon name="calendar" /> {when(a)}</li>
@@ -40,6 +41,11 @@ function VisitDialog({ a, staff, ask, onMove, onClose }) {
         <li><Icon name="activity" /> <Badge s={a.status} /></li>
       </ul>
       <div className="ap-visit-dialog-actions">
+        {onOrderImaging && a.status !== "cancelled" && (
+          <button type="button" className="sm" onClick={() => { onClose(); onOrderImaging(a); }}>
+            {canOrder ? "Order imaging" : "Link scan"}
+          </button>
+        )}
         <ActionButtons a={a} staff={staff} ask={act(ask)} onMove={act(onMove)} />
         <button type="button" onClick={onClose}>Close</button>
       </div>
@@ -47,7 +53,7 @@ function VisitDialog({ a, staff, ask, onMove, onClose }) {
   );
 }
 
-export function WeekCalendar({ doctors, doctor, setDoctor, staff, ask, onMove, version }) {
+export function WeekCalendar({ doctors, doctor, setDoctor, staff, canOrder, ask, onMove, onOrderImaging, version }) {
   const today = todayYmd();
   const [raw, setWeek] = useQueryState("week", mondayOf(today), { replace: true });
   const week = mondayOf(isYmd(raw) ? raw : today);
@@ -129,7 +135,7 @@ export function WeekCalendar({ doctors, doctor, setDoctor, staff, ask, onMove, v
         </div>
       </div>
       {!rows.length && <p className="hint ap-count">No visits this week.</p>}
-      {open && <VisitDialog a={open} staff={staff} ask={ask} onMove={onMove} onClose={() => setOpen(null)} />}
+      {open && <VisitDialog a={open} staff={staff} canOrder={canOrder} ask={ask} onMove={onMove} onOrderImaging={onOrderImaging} onClose={() => setOpen(null)} />}
     </>
   );
 }

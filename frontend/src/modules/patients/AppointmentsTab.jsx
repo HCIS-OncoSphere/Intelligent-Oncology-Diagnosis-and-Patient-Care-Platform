@@ -15,7 +15,17 @@ const FILTERS = [
 const fmtDay = (iso) => new Date(iso).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const fmtTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
-export function AppointmentsTab({ appointments, studies = [], error, isAdmin, onOpenStudy, onReload }) {
+export function AppointmentsTab({
+  appointments,
+  studies = [],
+  orders = [],
+  error,
+  isAdmin,
+  canOrder,
+  onOpenStudy,
+  onOrderImaging,
+  onReload,
+}) {
   const [filter, setFilter] = useState("all");
 
   if (error) {
@@ -32,6 +42,13 @@ export function AppointmentsTab({ appointments, studies = [], error, isAdmin, on
     if (s.appointment) (acc[s.appointment] ||= []).push(s);
     return acc;
   }, {});
+
+  const ordersByAppt = orders
+    .filter((o) => o.order_type === "imaging" && o.appointment)
+    .reduce((acc, o) => {
+      (acc[o.appointment] ||= []).push(o);
+      return acc;
+    }, {});
 
   const now = Date.now();
   const filtered = appointments
@@ -67,7 +84,8 @@ export function AppointmentsTab({ appointments, studies = [], error, isAdmin, on
         head={["Date & time", "Doctor", "Reason", "Status", "Imaging", ...(isAdmin ? ["Bill"] : [])]}
         empty={filter === "all" ? "No appointments for this patient yet." : "No appointments match this filter."}
         rows={filtered.map((a) => {
-          const linked = studiesByAppt[a.id] || [];
+          const linkedStudies = studiesByAppt[a.id] || [];
+          const linkedOrders = ordersByAppt[a.id] || [];
           return (
             <tr key={a.id}>
               <td>
@@ -78,15 +96,26 @@ export function AppointmentsTab({ appointments, studies = [], error, isAdmin, on
               <td>{a.reason || "—"}</td>
               <td><Badge s={a.status} /></td>
               <td>
-                {linked.length ? (
-                  linked.map((s) => (
-                    <button key={s.id} type="button" className="sm" onClick={() => onOpenStudy?.(s.id)}>
+                <div className="pc-visit-imaging">
+                  {linkedStudies.map((s) => (
+                    <button key={`st-${s.id}`} type="button" className="sm primary" onClick={() => onOpenStudy?.(s.id)}>
                       View {s.modality}
                     </button>
-                  ))
-                ) : (
-                  <small>—</small>
-                )}
+                  ))}
+                  {linkedOrders.map((o) => {
+                    const label = [o.modality, o.body_part].filter(Boolean).join(" ") || o.description || "Imaging";
+                    return (
+                      <span key={`ord-${o.id}`} className="pc-pill" title={o.description || label}>
+                        <Badge s={o.status} /> {label}
+                      </span>
+                    );
+                  })}
+                  {onOrderImaging && a.status !== "cancelled" ? (
+                    <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
+                      {canOrder ? "Order imaging" : "Link scan"}
+                    </button>
+                  ) : (!linkedStudies.length && !linkedOrders.length ? <small>—</small> : null)}
+                </div>
               </td>
               {isAdmin && (
                 <td>

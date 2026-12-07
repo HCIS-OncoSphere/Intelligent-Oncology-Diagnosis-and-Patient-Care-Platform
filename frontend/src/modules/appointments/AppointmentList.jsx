@@ -9,7 +9,7 @@ import { ActionButtons, BillCell, STATUSES, hhmm, isYmd, relDay, shortDay } from
 
 const CHIPS = [["", "All"], ["upcoming", "Upcoming"], ...STATUSES.filter((s) => s !== "scheduled").map((s) => [s, s === "no_show" ? "No-show" : s[0].toUpperCase() + s.slice(1)])];
 
-export function AppointmentList({ staff, desk, ask, onMove, onPay, onBook, version }) {
+export function AppointmentList({ staff, desk, canOrder, ask, onMove, onPay, onBook, onOrderImaging, version }) {
   const money = !staff || desk; // doctors don't see the billing column
   const [, setSearch] = useSearchParams();
   const [rawStatus, setStatus] = useQueryState("status", "", { replace: true });
@@ -53,7 +53,14 @@ export function AppointmentList({ staff, desk, ask, onMove, onPay, onBook, versi
               <td>{a.reason || "—"}</td>
               <td><Badge s={a.status} /></td>
               {money && <td>{a.bill ? <BillCell a={a} staff={staff} desk={desk} onPay={onPay} /> : <small>—</small>}</td>}
-              <td><ActionButtons a={a} staff={staff} ask={ask} onMove={onMove} /></td>
+              <td>
+                <ActionButtons a={a} staff={staff} ask={ask} onMove={onMove} />
+                {onOrderImaging && a.status !== "cancelled" && (
+                  <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
+                    {canOrder ? "Order imaging" : "Link scan"}
+                  </button>
+                )}
+              </td>
             </tr>
           );
         })} />

@@ -1,10 +1,11 @@
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
-import { Msg, Table } from "../../shared/ui.jsx";
+import { Badge, Msg, Table } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
 
 const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
+const fmtDate = (v) => (v ? new Date(v).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—");
 
-export function ImagingTab({ studies, error, onReload }) {
+export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, onReload }) {
   const [selectedId, setSelectedId] = useQueryState("study", "", { replace: true });
 
   if (error) {
@@ -17,6 +18,7 @@ export function ImagingTab({ studies, error, onReload }) {
   }
   if (!studies) return <p className="hint">Loading imaging studies…</p>;
 
+  const pendingOrders = orders.filter((o) => o.order_type === "imaging" && o.status === "ordered");
   const activeStudy =
     (selectedId && studies.find((s) => String(s.id) === String(selectedId))) ||
     studies[0] ||
@@ -24,6 +26,36 @@ export function ImagingTab({ studies, error, onReload }) {
 
   return (
     <>
+      {pendingOrders.length > 0 && (
+        <section className="card" style={{ marginBottom: 18 }}>
+          <div className="pc-section-head">
+            <h3>Pending imaging orders ({pendingOrders.length})</h3>
+            <span className="hint">Ordered from clinical visits · awaiting DICOM upload</span>
+          </div>
+          <Table
+            head={["Ordered", "Modality", "Body part", "Indication", "Visit", "Status", ""]}
+            empty="No pending imaging orders."
+            rows={pendingOrders.map((o) => (
+              <tr key={o.id}>
+                <td>{fmtDate(o.ordered_at)}</td>
+                <td>{o.modality ? <span className="pc-pill primary">{MODALITY[o.modality] || o.modality}</span> : "—"}</td>
+                <td>{o.body_part || "—"}</td>
+                <td>{o.description || "—"}</td>
+                <td>{o.appointment ? <small>Appt #{o.appointment}</small> : <small>—</small>}</td>
+                <td><Badge s={o.status} /></td>
+                <td>
+                  {onRegisterForOrder && (
+                    <button type="button" className="sm" onClick={() => onRegisterForOrder(o)}>
+                      Register scan
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          />
+        </section>
+      )}
+
       <div className="pc-section-head">
         <h3>Imaging studies &amp; embedded DICOM viewer ({studies.length})</h3>
         <span className="hint">Click any study to inspect it in the viewer</span>

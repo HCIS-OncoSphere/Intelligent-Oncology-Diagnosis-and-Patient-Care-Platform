@@ -531,6 +531,17 @@
   background: linear-gradient(90deg, var(--primary), var(--accent));
 }
 
+/* Visit imaging actions inside Appointments tab */
+.pc-visit-imaging {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pc-visit-imaging button {
+  margin: 0;
+}
+
 /* Invoices summary tiles */
 .pc-money-row {
   display: grid;

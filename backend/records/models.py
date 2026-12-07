@@ -68,7 +68,12 @@ class ClinicalOrder(models.Model):
 
     patient = models.ForeignKey("patients.Patient", on_delete=models.CASCADE, related_name="orders")
     doctor = models.ForeignKey("appointments.Doctor", on_delete=models.PROTECT)
+    appointment = models.ForeignKey(
+        "appointments.Appointment", null=True, blank=True, on_delete=models.SET_NULL, related_name="orders",
+    )
     order_type = models.CharField(max_length=10, choices=Type.choices)
+    modality = models.CharField(max_length=10, blank=True)
+    body_part = models.CharField(max_length=100, blank=True)
     description = models.CharField(max_length=200, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.ORDERED)
     ordered_at = models.DateTimeField(auto_now_add=True)

@@ -77,6 +77,33 @@ class ReportTests(AccountsTestBase):
         self.assertIn("ai_acceptance_rate", d)
         self.assertEqual(d["modules"]["cdss"], apps.is_installed("cdss"))
 
+    def test_ai_report_counts_and_acceptance_rate(self):
+        if not apps.is_installed("cdss"):
+            self.skipTest("cdss app not installed")
+        from datetime import date
+        from cdss.models import AIModel, AIReport
+        from imaging.models import ImagingStudy
+
+        study = ImagingStudy.objects.create(
+            patient=self.patient_profile_1, uploaded_by=self.clinical_user,
+            orthanc_study_uid="1.2.840.10008.999", modality="CT", body_part="Chest", study_date=date(2026, 4, 4),
+        )
+        model = AIModel.objects.create(
+            name="MONAI Lung Nodule", version_tag="test-v1.0", framework="MONAI", dataset_name="LIDC-IDRI",
+        )
+        for st in (AIReport.Status.PENDING, AIReport.Status.ACCEPTED, AIReport.Status.EDITED, AIReport.Status.REJECTED):
+            AIReport.objects.create(study=study, model=model, status=st, overall_confidence=0.82)
+
+        self.login_user("admin_test", "AdminPassword123!")
+        d = self.client.get("/api/reports/summary/").data
+        self.assertTrue(d["modules"]["cdss"])
+        self.assertEqual(d["ai_reports_total"], 4)
+        self.assertEqual(d["ai_reports_reviewed"], 3)
+        self.assertEqual(d["ai_acceptance_rate"], round(2 / 3, 3))
+        self.assertEqual(d["ai_reports_by_status"], {
+            "accepted": 1, "edited": 1, "pending_review": 1, "rejected": 1,
+        })
+
     def test_period_applies_to_every_appointment_number(self):
         old = timezone.now() - timedelta(days=60)
         Appointment.objects.create(patient=self.patient_profile_1, doctor=self.doctor, booked_by=self.clinical_user,

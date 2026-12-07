@@ -5,6 +5,7 @@ import { Link, Route, Routes, useParams, useSearchParams } from "react-router-do
 import { api } from "../../api.js";
 import { Avatar } from "../../shared/Avatar.jsx";
 import { Icon } from "../../shared/Icon.jsx";
+import { OrderImagingDialog } from "../../shared/OrderImagingDialog.jsx";
 import { Msg, errorText } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
 import { AiReportsTab } from "./AiReportsTab.jsx";
@@ -153,6 +154,9 @@ function PatientChart({ me }) {
 
   const [rev, setRev] = useState(0);
   const reload = () => setRev((n) => n + 1);
+  const [imagingModal, setImagingModal] = useState(null);
+  const [actionMsg, setActionMsg] = useState(null);
+  const canOrder = me.role === "clinical";
 
   const validId = /^\d+$/.test(patientId || "");
 
@@ -302,23 +306,73 @@ function PatientChart({ me }) {
         ))}
       </nav>
 
-      {tab === "records" && <RecordsTab chart={chart} error={chartErr} onReload={reload} />}
+      <Msg m={actionMsg} />
+
+      {imagingModal && (
+        <OrderImagingDialog
+          appointment={imagingModal.appointment || null}
+          patient={patient || { id: Number(patientId), name, mrn: chart?.mrn || "" }}
+          orderId={imagingModal.orderId || null}
+          canOrder={canOrder}
+          initialMode={imagingModal.initialMode || null}
+          initialValues={imagingModal.initialValues || null}
+          onClose={() => setImagingModal(null)}
+          onDone={(text, payload) => {
+            setImagingModal(null);
+            setActionMsg({ ok: true, text });
+            reload();
+            if (payload?.kind === "study" && payload.data?.id && tab === "imaging") {
+              openStudyInViewer(payload.data.id);
+            }
+          }}
+        />
+      )}
+
+      {tab === "records" && <RecordsTab patientId={patientId} chart={chart} error={chartErr} onReload={reload} />}
       {tab === "appointments" && (
         <AppointmentsTab
           appointments={appointments}
           studies={studies || []}
+          orders={chart?.orders || []}
           error={apptsErr}
           isAdmin={me.role === "admin"}
+          canOrder={canOrder}
           onOpenStudy={openStudyInViewer}
+          onOrderImaging={(appt) => { setActionMsg(null); setImagingModal({ appointment: appt }); }}
           onReload={reload}
         />
       )}
-      {tab === "imaging" && <ImagingTab studies={studies} error={studiesErr} onReload={reload} />}
+      {tab === "imaging" && (
+        <ImagingTab
+          studies={studies}
+          orders={chart?.orders || []}
+          error={studiesErr}
+          onRegisterForOrder={(order) => {
+            setActionMsg(null);
+            const linkedAppt = order.appointment
+              ? (appointments || []).find((a) => a.id === order.appointment) || { id: order.appointment, patient: Number(patientId), patient_name: name, patient_mrn: patient?.mrn }
+              : null;
+            setImagingModal({
+              appointment: linkedAppt,
+              orderId: order.id,
+              initialMode: "study",
+              initialValues: {
+                modality: order.modality || "CT",
+                body_part: order.body_part || "",
+                description: order.description || "",
+              },
+            });
+          }}
+          onReload={reload}
+        />
+      )}
       {tab === "ai" && (
         <AiReportsTab
           reports={aiReports}
+          studies={studies || []}
           cdssAvailable={cdssAvailable}
           onOpenStudy={openStudyInViewer}
+          onReload={reload}
         />
       )}
       {tab === "invoices" && <InvoicesTab invoices={invoices} error={invoicesErr} onReload={reload} />}

@@ -3,7 +3,7 @@ import { Badge, Msg, Table } from "../../shared/ui.jsx";
 
 const dateTime = (v) => (v ? new Date(v).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "—");
 
-export function RecordsTab({ chart, error, onReload }) {
+export function RecordsTab({ patientId, chart, error, onReload }) {
   if (error) {
     return (
       <div className="card">
@@ -22,7 +22,7 @@ export function RecordsTab({ chart, error, onReload }) {
     <>
       <div className="pc-section-head">
         <h3>Visit notes &amp; diagnoses ({visits.length})</h3>
-        <Link to="/records" className="hint">Open full Records editor →</Link>
+        <Link to={patientId ? `/records?patient=${patientId}` : "/records"} className="hint">Open full Records editor →</Link>
       </div>
       <Table
         head={["Visit date", "Doctor", "Notes", "Diagnoses (ICD-10)", "Prescriptions", "Follow-up"]}
@@ -90,21 +90,30 @@ export function RecordsTab({ chart, error, onReload }) {
         <h3>Clinical orders &amp; results ({orders.length})</h3>
       </div>
       <Table
-        head={["Ordered", "Type", "Description", "Status", "Results"]}
+        head={["Ordered", "Type", "Details", "Status", "Results"]}
         empty="No clinical orders recorded."
-        rows={orders.map((o) => (
-          <tr key={o.id}>
-            <td>{dateTime(o.ordered_at)}</td>
-            <td><Badge s={o.order_type} /></td>
-            <td>{o.description || "—"}</td>
-            <td><Badge s={o.status} /></td>
-            <td>
-              {o.results?.length
-                ? o.results.map((res) => <div key={res.id}>{res.result_text}</div>)
-                : <small>Pending</small>}
-            </td>
-          </tr>
-        ))}
+        rows={orders.map((o) => {
+          const imagingMeta = [o.modality, o.body_part].filter(Boolean).join(" · ");
+          return (
+            <tr key={o.id}>
+              <td>
+                {dateTime(o.ordered_at)}
+                {o.appointment && <div><small>Appointment #{o.appointment}</small></div>}
+              </td>
+              <td><Badge s={o.order_type} /></td>
+              <td>
+                {imagingMeta && <div><strong>{imagingMeta}</strong></div>}
+                {o.description || (imagingMeta ? "" : "—")}
+              </td>
+              <td><Badge s={o.status} /></td>
+              <td>
+                {o.results?.length
+                  ? o.results.map((res) => <div key={res.id}>{res.result_text}</div>)
+                  : <small>Pending</small>}
+              </td>
+            </tr>
+          );
+        })}
       />
     </>
   );
