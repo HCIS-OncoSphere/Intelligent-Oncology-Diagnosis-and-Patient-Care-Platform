@@ -1,9 +1,14 @@
 """Imaging module (owner: Aliaa). Phase 2 = study registry + viewer config.
 Phase 3 = DICOMweb proxy, annotations, comparison."""
+import re
+
+import requests
 from django.conf import settings
+from django.http import HttpResponse
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from accounts.permissions import IsStaffRole
 
@@ -63,12 +68,65 @@ class StudyViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="viewer-config")
     def viewer_config(self, request, pk=None):
-        """What the React viewer needs to open this study.
-        TODO (Aliaa, Phase 3): point dicomweb_root at the authorised Django proxy instead of Orthanc directly."""
+        """What the React viewer needs to open this study via the authorised Django DICOMweb proxy."""
         st = self.get_object()
         return Response({
             "study_uid": st.orthanc_study_uid,
             "series_uids": [s.orthanc_series_uid for s in st.series.all()],
-            "dicomweb_root": settings.ORTHANC_URL.rstrip("/") + "/dicom-web",
+            "dicomweb_root": "/api/imaging/dicom-web",
             "read_only": request.user.role == "patient",
         })
+
+
+_STUDY_UID_RE = re.compile(r"^studies/([^/]+)")
+
+
+class DicomWebProxyView(APIView):
+    """Authorised DICOMweb proxy forwarding QIDO-RS / WADO-RS requests to Orthanc."""
+
+    def perform_content_negotiation(self, request, force=False):
+        # Orthanc DICOMweb clients send Accept: application/dicom+json or multipart/related;
+        # bypass DRF renderer matching so requests aren't rejected with 406.
+        return (self.get_renderers()[0], "application/json")
+
+    def get(self, request, subpath=""):
+        return self._forward(request, subpath)
+
+    def head(self, request, subpath=""):
+        return self._forward(request, subpath)
+
+    def _forward(self, request, subpath=""):
+        user = request.user
+        if user.role not in ("admin", "clinical"):
+            m = _STUDY_UID_RE.match(subpath.lstrip("/"))
+            if not m:
+                return Response({"detail": "Patients may only access their own studies."}, status=403)
+            study_uid = m.group(1)
+            if not ImagingStudy.objects.filter(orthanc_study_uid=study_uid, patient__user=user).exists():
+                return Response({"detail": "Study not found."}, status=404)
+
+        target = f"{settings.ORTHANC_URL.rstrip('/')}/dicom-web/{subpath.lstrip('/')}"
+        headers = {}
+        if "HTTP_ACCEPT" in request.META:
+            headers["Accept"] = request.META["HTTP_ACCEPT"]
+
+        try:
+            upstream = requests.request(
+                method=request.method,
+                url=target,
+                params=request.GET,
+                headers=headers,
+                auth=(settings.ORTHANC_USER, settings.ORTHANC_PASSWORD),
+                timeout=30,
+            )
+        except requests.RequestException as exc:
+            return Response({"detail": f"Orthanc unreachable: {exc}"}, status=502)
+
+        resp = HttpResponse(
+            upstream.content,
+            status=upstream.status_code,
+            content_type=upstream.headers.get("Content-Type", "application/octet-stream"),
+        )
+        if "Content-Length" in upstream.headers:
+            resp["Content-Length"] = upstream.headers["Content-Length"]
+        return resp

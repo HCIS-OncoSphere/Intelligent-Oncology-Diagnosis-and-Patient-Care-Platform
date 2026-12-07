@@ -4,7 +4,7 @@
 # Django and React still run the usual way (python manage.py runserver, npm run dev).
 services:
   orthanc:
-    image: orthancteam/orthanc:latest
+    image: jodogne/orthanc-plugins:1.12.10
     ports: ["8042:8042", "4242:4242"]
     volumes:
       - ./orthanc/orthanc.json:/etc/orthanc/orthanc.json:ro
@@ -19,7 +19,7 @@ services:
     environment:
       ORTHANC_URL: http://orthanc:8042
       ORTHANC_USER: oncosphere
-      ORTHANC_PASSWORD: change-me
+      ORTHANC_PASSWORD: 123456
     depends_on: [orthanc]
     restart: unless-stopped
 

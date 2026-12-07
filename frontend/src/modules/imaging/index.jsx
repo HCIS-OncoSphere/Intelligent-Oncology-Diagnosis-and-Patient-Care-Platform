@@ -1,5 +1,4 @@
 // Owner: Aliaa (Phase 3). Backend: imaging/
-// TODO: replace the placeholder card with the Cornerstone3D / VTK.js viewer (zoom, pan, rotate, windowing, MPR, 3D, filters).
 import { useState } from "react";
 import { api } from "../../api.js";
 import { Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
@@ -50,15 +49,10 @@ function RegisterStudy({ onCreated }) {
 function Imaging({ me }) {
   const staff = me.role !== "patient";
   const [rows, load] = useList("/imaging/studies/");
-  const [cfg, setCfg] = useState(null);
-  const [msg, setMsg] = useState(null);
-
-  const open = (s) => api(`/imaging/studies/${s.id}/viewer-config/`).then(setCfg).catch((x) => setMsg({ ok: false, text: errorText(x) }));
 
   return (
     <>
       {staff && <RegisterStudy onCreated={load} />}
-      <Msg m={msg} />
       <Table
         head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ""]}
         empty="No studies yet."
@@ -67,16 +61,17 @@ function Imaging({ me }) {
             <td>{s.study_date}</td>
             {staff && <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>}
             <td>{s.modality}</td><td>{s.body_part}</td><td>{s.series.length}</td>
-            <td><button onClick={() => open(s)}>Open</button></td>
+            <td>
+              <button
+                type="button"
+                onClick={() => window.open(`/dicom-viewer?study=${s.id}`, "_blank", "noopener")}
+              >
+                Open
+              </button>
+            </td>
           </tr>
         ))}
       />
-      <div className="card">
-        <h3>DICOM viewer</h3>
-        {cfg
-          ? <>{me.role === "patient" && <p className="hint">Read-only mode.</p>}<pre>{JSON.stringify(cfg, null, 2)}</pre></>
-          : <p className="hint">The viewer will go here (Phase 3). Pick a study and press Open.</p>}
-      </div>
     </>
   );
 }

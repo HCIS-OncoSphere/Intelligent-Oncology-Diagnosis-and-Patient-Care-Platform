@@ -248,6 +248,8 @@ HL7_PORT = int(os.getenv("HL7_PORT", "2575"))
 
 # Orthanc (DICOM archive) used by the imaging app
 ORTHANC_URL = os.getenv("ORTHANC_URL", "http://localhost:8042")
+ORTHANC_USER = os.getenv("ORTHANC_USER", "oncosphere")
+ORTHANC_PASSWORD = os.getenv("ORTHANC_PASSWORD", "change-me")
 
 # Google OAuth client ID (Web application) for "Sign in with Google".
 # Set this in backend/.env (never commit it). Optional: if set, the Google ID
