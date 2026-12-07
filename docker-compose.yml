@@ -1,0 +1,27 @@
+# Phase 3 services:  docker compose up -d
+#   Orthanc (DICOM archive + DICOMweb)  http://localhost:8042   login oncosphere / change-me  (change it, then also change backend/.env)
+#   CDSS inference service              http://localhost:8001/docs
+# Django and React still run the usual way (python manage.py runserver, npm run dev).
+services:
+  orthanc:
+    image: orthancteam/orthanc:latest
+    ports: ["8042:8042", "4242:4242"]
+    volumes:
+      - ./orthanc/orthanc.json:/etc/orthanc/orthanc.json:ro
+      - orthanc-data:/var/lib/orthanc/db
+    environment:
+      DICOM_WEB_PLUGIN_ENABLED: "true"
+    restart: unless-stopped
+
+  cdss:
+    build: ./cdss_service
+    ports: ["8001:8001"]
+    environment:
+      ORTHANC_URL: http://orthanc:8042
+      ORTHANC_USER: oncosphere
+      ORTHANC_PASSWORD: change-me
+    depends_on: [orthanc]
+    restart: unless-stopped
+
+volumes:
+  orthanc-data:
