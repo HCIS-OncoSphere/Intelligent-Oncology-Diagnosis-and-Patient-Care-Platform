@@ -1,6 +1,10 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from appointments.models import Doctor
+from records.models import MedicalRecord
 from accounts.testing import AccountsTestBase
 from cdss.models import AIModel, AIReport
 from cdss.preprocessing import world_boxes_to_findings
@@ -13,6 +17,8 @@ class CdssTests(AccountsTestBase):
 
     def setUp(self):
         super().setUp()
+        doctor = Doctor.objects.create(user=self.clinical_user, specialty="Oncology", license_no="T01")
+        self.record = MedicalRecord.objects.create(patient=self.patient_profile_1, doctor=doctor)
         self.login_user("dr_salma_test", self.DR_PW)
         self.study = self.client.post(
             "/api/imaging/studies/",
@@ -71,7 +77,7 @@ class CdssTests(AccountsTestBase):
         with patch("cdss.inference._libs_ready", return_value=False):
             rep = self.client.post(
                 "/api/cdss/reports/analyze/",
-                {"study": self.study},
+                {"study": self.study, "async_run": False},
                 format="json",
             )
         self.assertEqual(rep.status_code, 201)
@@ -90,6 +96,7 @@ class CdssTests(AccountsTestBase):
         )
         self.assertEqual(done.status_code, 200)
         self.assertEqual(done.data["status"], "accepted")
+        self.assertEqual(done.data["record"], self.record.pk)
         self.assertEqual(done.data["findings"][0]["review_status"], "accepted")
 
         # Second review on already-reviewed report is blocked
@@ -105,7 +112,7 @@ class CdssTests(AccountsTestBase):
         with patch("cdss.inference._libs_ready", return_value=False):
             rep = self.client.post(
                 "/api/cdss/reports/analyze/",
-                {"study": self.study},
+                {"study": self.study, "async_run": False},
                 format="json",
             ).data
 
@@ -140,8 +147,11 @@ class CdssTests(AccountsTestBase):
     def test_patient_and_study_filtering_and_reports_summary(self):
         self.login_user("dr_salma_test", self.DR_PW)
         with patch("cdss.inference._libs_ready", return_value=False):
-            r1 = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "threshold": 0.99}, format="json").data
-            r2 = self.client.post("/api/cdss/reports/analyze/", {"study": self.study_p2}, format="json").data
+            r1 = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "threshold": 0.99, "async_run": False}, format="json").data
+            wrong_study = self.client.post("/api/cdss/reports/analyze/", {"study": self.study_p2, "async_run": False}, format="json")
+            self.assertEqual(wrong_study.status_code, 400)
+            self.assertFalse(AIReport.objects.filter(study_id=self.study_p2).exists())
+        r2 = self.client.post("/api/cdss/reports/", {"study": self.study_p2, "model": self.model}, format="json").data
 
         # Higher threshold keeps only >= 0.99 findings
         self.assertTrue(all(f["confidence"] >= 0.99 for f in r1["findings"]))
@@ -164,7 +174,7 @@ class CdssTests(AccountsTestBase):
     def test_analyze_without_model_fails(self):
         AIModel.objects.all().delete()
         self.login_user("dr_salma_test", self.DR_PW)
-        r = self.client.post("/api/cdss/reports/analyze/", {"study": self.study}, format="json")
+        r = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "async_run": False}, format="json")
         self.assertEqual(r.status_code, 400)
 
     def test_world_boxes_to_findings_coordinate_conversion(self):
@@ -194,11 +204,11 @@ class CdssTests(AccountsTestBase):
     def test_slice_image_endpoint_permissions_and_rendering(self):
         self.login_user("dr_salma_test", self.DR_PW)
         with patch("cdss.inference._libs_ready", return_value=False):
-            rep = self.client.post("/api/cdss/reports/analyze/", {"study": self.study}, format="json").data
+            rep = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "async_run": False}, format="json").data
 
         # When mocked rendering succeeds, returns PNG with slice headers
         fake_meta = {"slice_index": 102, "total_slices": 141, "instance_number": 39, "width": 512, "height": 512}
-        with patch("cdss.views.resolve_dicom_dir_for_study", return_value="D:/fake/series"), \
+        with patch("cdss.views._verified_series_for_study", return_value="D:/fake/series"), \
              patch("cdss.views.render_dicom_slice_png", return_value=(b"\x89PNG\r\n\x1a\n", fake_meta)):
             res = self.client.get(f"/api/cdss/reports/{rep['id']}/slice-image/?slice=102&wl=-600&ww=1500")
             self.assertEqual(res.status_code, 200)
@@ -212,3 +222,66 @@ class CdssTests(AccountsTestBase):
             self.client.get(f"/api/cdss/reports/{rep['id']}/slice-image/?slice=102").status_code,
             403,
         )
+
+    def test_background_job_completes_before_linking(self):
+        with patch("cdss.views.threading.Thread") as thread:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post("/api/cdss/reports/analyze/", {"study": self.study})
+            self.assertEqual(response.status_code, 202)
+            thread.return_value.start.assert_called_once()
+            job = thread.call_args.kwargs
+        report_id = response.data["id"]
+        url = f"/api/cdss/reports/{report_id}/review/"
+        self.assertEqual(self.client.post(url, {"action": "accept"}).status_code, 400)
+        with patch("cdss.views.close_old_connections"), patch("cdss.inference._libs_ready", return_value=False):
+            job["target"](*job["args"])
+        rep = AIReport.objects.get(pk=report_id)
+        self.assertEqual(rep.job_status, "completed")
+        other = MedicalRecord.objects.create(patient=self.patient_profile_2, doctor=self.record.doctor)
+        self.assertEqual(self.client.post(url, {"action": "accept", "record": other.pk}).status_code, 400)
+        MedicalRecord.objects.create(patient=self.patient_profile_1, doctor=self.record.doctor)
+        self.assertEqual(self.client.post(url, {"action": "accept"}).status_code, 400)
+        accepted = self.client.post(url, {"action": "accept", "record": self.record.pk})
+        self.assertEqual(accepted.data["record"], self.record.pk)
+        chart = self.client.get(f"/api/records/{self.record.pk}/")
+        self.assertEqual(chart.data["ai_reports"], [report_id])
+
+    def test_live_input_and_preview_use_only_verified_study(self):
+        from cdss.views import _study_inference, _verified_series_for_study
+        from rest_framework.exceptions import ValidationError
+
+        report = AIReport.objects.create(study_id=self.study, model_id=self.model)
+        study = report.study
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrong = root / "LIDC-IDRI-0229"
+            right = root / "verified"
+            for folder in (wrong, right):
+                folder.mkdir()
+                (folder / "1.dcm").touch()
+            (wrong / "2.dcm").touch()
+
+            def read_header(path, **kwargs):
+                uid = "1.2.3" if path.name == "2.dcm" else study.orthanc_study_uid
+                return SimpleNamespace(StudyInstanceUID=uid, SeriesInstanceUID="1.2.3.4")
+
+            reader = SimpleNamespace(dcmread=read_header, errors=SimpleNamespace(InvalidDicomError=ValueError))
+            with patch("cdss.views.DEFAULT_DICOM_ROOT", root), patch.dict("sys.modules", pydicom=reader):
+                with patch("cdss.views.run_inference", return_value={"mode": "monai_live"}) as run:
+                    with self.assertRaises(ValidationError):
+                        _study_inference(study, report.model, 0.5, str(wrong))
+                    run.assert_not_called()
+                    _study_inference(study, report.model, 0.5, None)
+                    run.assert_called_once_with(study, report.model, threshold=0.5,
+                                                dicom_dir=str(right.resolve()), allow_live=True)
+
+                (right / "1.dcm").unlink()
+                self.assertIsNone(_verified_series_for_study(study))
+                with patch("cdss.views.run_inference", return_value={"mode": "monai_pilot_output", "summary": ""}) as run:
+                    _study_inference(study, report.model, 0.5, None)
+                    run.assert_called_once_with(study, report.model, threshold=0.5,
+                                                dicom_dir=None, allow_live=False)
+                with patch("cdss.views.render_dicom_slice_png") as render:
+                    res = self.client.get(f"/api/cdss/reports/{report.pk}/slice-image/")
+                    self.assertEqual(res.status_code, 404)
+                    render.assert_not_called()

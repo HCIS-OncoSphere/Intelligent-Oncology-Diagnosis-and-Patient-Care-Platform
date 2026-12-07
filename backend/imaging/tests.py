@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from accounts.testing import BaseCase
 
 
@@ -74,3 +76,51 @@ class ImagingTests(BaseCase):
         self.assertEqual([r["id"] for r in rows], [ok.data["id"]])
         self.assertEqual(self.c.get("/api/imaging/studies/?appointment=bad").status_code, 400)
         self.assertEqual(self.c.get("/api/imaging/studies/?patient=bad").status_code, 400)
+
+    @patch("imaging.views.requests.request")
+    def test_proxy_checks_access_before_opening_orthanc(self, forward):
+        url = "/api/imaging/dicom-web/studies/1.2.840.1/metadata"
+        self.assertEqual(self.c.get(url).status_code, 401)
+        self.as_doctor()
+        self.c.post("/api/imaging/studies/", self.body(), format="json")
+        self.as_p2()
+        self.assertEqual(self.c.get(url).status_code, 404)
+        self.as_p1()
+        self.assertEqual(self.c.get("/api/imaging/dicom-web/studies").status_code, 403)
+        self.assertEqual(self.c.get("/api/imaging/dicom-web/studies/9.9").status_code, 404)
+        forward.assert_not_called()
+        upstream = forward.return_value
+        upstream.status_code = 200
+        upstream.headers = {"Content-Type": "application/dicom+json"}
+        upstream.iter_content.return_value = iter([b"[", b"]"])
+        response = self.c.get(url, HTTP_ACCEPT="application/dicom+json")
+        self.assertTrue(forward.call_args.kwargs["stream"])
+        self.assertEqual(response["Content-Type"], "application/dicom+json")
+        self.assertTrue(response.streaming)
+        self.assertEqual(b"".join(response.streaming_content), b"[]")
+        upstream.close.assert_called_once()
+
+    @patch("imaging.sync.requests.Session")
+    def test_staff_sync_by_exact_mrn_is_repeatable(self, session):
+        api = session.return_value.__enter__.return_value
+        api.post.return_value.json.return_value = [{
+            "ID": "abc", "PatientMainDicomTags": {"PatientID": self.pt1.mrn},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.3", "StudyDate": "20261201"},
+        }]
+        api.get.return_value.json.return_value = [{
+            "MainDicomTags": {"SeriesInstanceUID": "1.2.3.4", "Modality": "CT"}, "Instances": ["a", "b"],
+        }]
+        url = "/api/imaging/studies/sync/"
+        self.as_p1()
+        self.assertEqual(self.c.post(url, {"mrn": self.pt1.mrn}).status_code, 403)
+        session.assert_not_called()
+        self.as_doctor()
+        first = self.c.post(url, {"mrn": self.pt1.mrn})
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data[0]["series"][0]["num_instances"], 2)
+        self.assertEqual(api.post.call_args.kwargs["json"]["Query"], {"PatientID": self.pt1.mrn})
+        second = self.c.post(url, {"mrn": self.pt1.mrn})
+        self.assertEqual(first.data, second.data)
+        self.assertEqual(self.c.post(url, {"mrn": self.pt2.mrn}).status_code, 404)
+        api.post.return_value.json.return_value[0]["PatientMainDicomTags"]["PatientID"] = self.pt2.mrn
+        self.assertEqual(self.c.post(url, {"mrn": self.pt2.mrn}).status_code, 409)

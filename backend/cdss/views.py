@@ -1,5 +1,7 @@
 import importlib.util
+import json
 import threading
+from pathlib import Path
 
 from django.db import close_old_connections, transaction
 from django.http import HttpResponse
@@ -12,7 +14,7 @@ from accounts.permissions import IsAdminRole, IsStaffRole
 from imaging.models import ImagingStudy
 from records.models import MedicalRecord
 
-from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, resolve_dicom_dir_for_study, resolve_threshold, run_inference
+from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, FIXTURE_PATH, _libs_ready, resolve_threshold, run_inference
 from .models import AIFinding, AIModel, AIReport, AIReportReview
 from .preprocessing import find_series_dirs, render_dicom_slice_png
 
@@ -122,6 +124,7 @@ class ReportSerializer(serializers.ModelSerializer):
             "reviews",
         ]
         read_only_fields = [
+            "record",
             "status",
             "job_status",
             "error_message",
@@ -158,7 +161,7 @@ class AnalyzeIn(serializers.Serializer):
     study = serializers.PrimaryKeyRelatedField(queryset=ImagingStudy.objects.all())
     model = serializers.PrimaryKeyRelatedField(queryset=AIModel.objects.all(), required=False, allow_null=True)
     threshold = serializers.FloatField(min_value=0.0, max_value=1.0, required=False)
-    async_run = serializers.BooleanField(required=False, default=False)
+    async_run = serializers.BooleanField(required=False, default=True)
     dicom_dir = serializers.CharField(required=False, allow_blank=True)
 
 
@@ -170,11 +173,66 @@ class ReviewIn(serializers.Serializer):
     record = serializers.PrimaryKeyRelatedField(queryset=MedicalRecord.objects.all(), required=False, allow_null=True)
 
 
+def _verified_series_for_study(study, requested_dir=None):
+    """Select a single local series whose files all belong to the registered study."""
+    root = DEFAULT_DICOM_ROOT.resolve()
+    if requested_dir:
+        candidate = Path(requested_dir).resolve()
+        if not candidate.is_relative_to(root):
+            return None
+        candidates = [candidate]
+    else:
+        candidates = map(Path, find_series_dirs(root))
+
+    try:
+        import pydicom
+    except ImportError:
+        return None
+
+    for folder in candidates:
+        series_uid = None
+        try:
+            # The image reader can also consume extensionless files in this folder.
+            files = [p for p in folder.iterdir() if p.is_file()]
+            if not any(p.suffix.lower() == ".dcm" for p in files):
+                continue
+            for path in files:
+                if not path.resolve().is_relative_to(root):
+                    break
+                header = pydicom.dcmread(path, stop_before_pixels=True,
+                                         specific_tags=["StudyInstanceUID", "SeriesInstanceUID"])
+                uid = getattr(header, "SeriesInstanceUID", None)
+                if getattr(header, "StudyInstanceUID", None) != study.orthanc_study_uid or not uid:
+                    break
+                if series_uid is not None and series_uid != uid:
+                    break
+                series_uid = uid
+            else:
+                return str(folder)
+        except (OSError, ValueError, EOFError, pydicom.errors.InvalidDicomError):
+            continue
+    return None
+
+
+def _study_inference(study, model, threshold, dicom_dir):
+    verified = _verified_series_for_study(study, dicom_dir)
+    if dicom_dir and verified is None:
+        raise serializers.ValidationError({"dicom_dir": "Select a matching series under the configured DICOM root."})
+    # With no verified input, allow only the existing study-specific demo output.
+    result = run_inference(study, model, threshold=threshold, dicom_dir=verified, allow_live=bool(verified))
+    if result.get("mode") == "monai_pilot_output":
+        source = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+        if source["study_instance_uid"] != study.orthanc_study_uid:
+            raise serializers.ValidationError("Live inference is unavailable for this study.")
+        result["summary"] = "Saved demo output. " + result["summary"]
+    return result
+
+
 def _execute_background_inference(report_id, threshold, dicom_dir):
     close_old_connections()
     try:
         rep = AIReport.objects.select_related("study", "model").get(pk=report_id)
-        out = run_inference(rep.study, rep.model, threshold=threshold, dicom_dir=dicom_dir or None)
+        out = _study_inference(rep.study, rep.model, threshold, dicom_dir)
         with transaction.atomic():
             rep.overall_confidence = out["overall_confidence"]
             rep.confidence_threshold = out["confidence_threshold"]
@@ -245,11 +303,11 @@ class ReportViewSet(viewsets.ModelViewSet):
                 args=(rep.id, thresh, dicom_dir),
                 daemon=True,
             )
-            t.start()
+            transaction.on_commit(t.start)
             return Response(ReportSerializer(rep).data, status=202)
 
         with transaction.atomic():
-            out = run_inference(study, model, threshold=thresh, dicom_dir=dicom_dir)
+            out = _study_inference(study, model, thresh, dicom_dir)
             rep = AIReport.objects.create(
                 study=study,
                 model=model,
@@ -270,6 +328,8 @@ class ReportViewSet(viewsets.ModelViewSet):
         rep = self.get_object()
         if rep.job_status in (AIReport.JobStatus.QUEUED, AIReport.JobStatus.RUNNING):
             return Response({"detail": "AI inference is still running."}, status=400)
+        if rep.job_status == AIReport.JobStatus.FAILED:
+            return Response({"detail": "Failed inference cannot be reviewed."}, status=400)
         if rep.status != AIReport.Status.PENDING:
             return Response({"detail": f"Report already {rep.status}."}, status=400)
 
@@ -281,9 +341,28 @@ class ReportViewSet(viewsets.ModelViewSet):
         if record and record.patient_id != rep.study.patient_id:
             return Response({"record": ["Medical record belongs to a different patient."]}, status=400)
 
+        if d["action"] in ("accept", "edit") and record is None:
+            candidates = MedicalRecord.objects.filter(patient_id=rep.study.patient_id)
+            if rep.study.appointment_id:
+                candidates = candidates.filter(appointment_id=rep.study.appointment_id)
+            matches = list(candidates.order_by("pk")[:2])
+            if len(matches) != 1:
+                return Response({"record": ["Select a medical record for this patient. Create one first if needed."]}, status=400)
+            record = matches[0]
+
+        if d["action"] == "edit" and not d.get("finding_edits") and "summary" not in d:
+            return Response({"detail": "Provide finding_edits and/or summary when editing."}, status=400)
+        # Claim the pending review before changing findings or writing its audit entry.
+        rep.status = {
+            "accept": AIReport.Status.ACCEPTED,
+            "edit": AIReport.Status.EDITED,
+            "reject": AIReport.Status.REJECTED,
+        }[d["action"]]
+        claimed = AIReport.objects.filter(pk=rep.pk, status=AIReport.Status.PENDING).update(status=rep.status)
+        if not claimed:
+            return Response({"detail": "Report already reviewed."}, status=400)
+
         if d["action"] == "edit":
-            if not d.get("finding_edits") and "summary" not in d:
-                return Response({"detail": "Provide finding_edits and/or summary when editing."}, status=400)
             for e in d.get("finding_edits", []):
                 AIFinding.objects.filter(report=rep, pk=e.get("finding")).update(
                     edited_text=e.get("edited_text", ""),
@@ -291,13 +370,10 @@ class ReportViewSet(viewsets.ModelViewSet):
                 )
             if "summary" in d:
                 rep.summary = d["summary"]
-            rep.status = AIReport.Status.EDITED
         elif d["action"] == "accept":
             rep.findings.update(review_status="accepted")
-            rep.status = AIReport.Status.ACCEPTED
         else:
             rep.findings.update(review_status="rejected")
-            rep.status = AIReport.Status.REJECTED
 
         if record and d["action"] in ("accept", "edit"):
             rep.record = record
@@ -325,16 +401,7 @@ class ReportViewSet(viewsets.ModelViewSet):
         except ValueError:
             return Response({"detail": "Invalid slice, wl, or ww parameter."}, status=400)
 
-        dicom_dir = resolve_dicom_dir_for_study(rep.study)
-        source_tag = "study"
-        if not dicom_dir:
-            pilot_dir = DEFAULT_DICOM_ROOT / "LIDC-IDRI-0229"
-            if pilot_dir.exists():
-                dirs = find_series_dirs(pilot_dir)
-                if dirs:
-                    dicom_dir = dirs[0]
-                    source_tag = "pilot-LIDC-IDRI-0229"
-
+        dicom_dir = _verified_series_for_study(rep.study)
         if not dicom_dir:
             return Response({"detail": "Local DICOM series not available on this host."}, status=404)
 
@@ -349,6 +416,6 @@ class ReportViewSet(viewsets.ModelViewSet):
         resp["X-Instance-Number"] = str(meta["instance_number"])
         resp["X-Image-Width"] = str(meta["width"])
         resp["X-Image-Height"] = str(meta["height"])
-        resp["X-CDSS-Dicom-Source"] = source_tag
+        resp["X-CDSS-Dicom-Source"] = "study"
         resp["Cache-Control"] = "private, max-age=60"
         return resp

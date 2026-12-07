@@ -46,12 +46,47 @@ function RegisterStudy({ onCreated }) {
   );
 }
 
+function SyncStudies({ onSynced }) {
+  const [mrn, setMrn] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+
+  async function sync(event) {
+    event.preventDefault();
+    const patientMrn = mrn.trim();
+    if (busy || !patientMrn) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const studies = await api("/imaging/studies/sync/", { method: "POST", body: { mrn: patientMrn } });
+      await onSynced();
+      setMsg({ ok: true, text: `Synced ${studies.length} ${studies.length === 1 ? "study" : "studies"} for ${patientMrn}.` });
+    } catch (error) {
+      setMsg({ ok: false, text: errorText(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="card" onSubmit={sync}>
+      <h3>Sync studies from Orthanc</h3>
+      <Field label="Patient MRN" value={mrn} onChange={(event) => setMrn(event.target.value)} disabled={busy} required />
+      <button className="primary" type="submit" disabled={busy || !mrn.trim()}>
+        {busy ? "Syncing…" : "Sync by MRN"}
+      </button>
+      <Msg m={msg} />
+    </form>
+  );
+}
+
 function Imaging({ me }) {
-  const staff = me.role !== "patient";
+  const staff = me.role === "clinical" || me.role === "admin";
   const [rows, load] = useList("/imaging/studies/");
 
   return (
     <>
+      {staff && <SyncStudies onSynced={load} />}
       {staff && <RegisterStudy onCreated={load} />}
       <Table
         head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ""]}

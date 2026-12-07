@@ -4,7 +4,7 @@ import re
 
 import requests
 from django.conf import settings
-from django.http import HttpResponse
+from django.http import StreamingHttpResponse
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -12,7 +12,9 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsStaffRole
 
+from patients.models import Patient
 from .models import ImagingSeries, ImagingStudy
+from .sync import sync_studies
 
 
 class SeriesSerializer(serializers.ModelSerializer):
@@ -82,6 +84,22 @@ class StudyViewSet(viewsets.ModelViewSet):
             qs = qs.filter(patient_id=int(pid))
         return qs
 
+    @action(detail=False, methods=["post"])
+    def sync(self, request):
+        mrn = request.data.get("mrn")
+        if not isinstance(mrn, str) or not mrn.strip():
+            return Response({"mrn": ["Enter the patient's MRN."]}, status=400)
+        patient = Patient.objects.filter(mrn=mrn.strip()).first()
+        if patient is None:
+            return Response({"detail": "Patient not found."}, status=404)
+        try:
+            studies = sync_studies(patient, request.user)
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            return Response({"detail": "Orthanc returned unavailable or incomplete study data."}, status=502)
+        if not studies:
+            return Response({"detail": "No Orthanc studies match this MRN."}, status=404)
+        return Response(self.get_serializer(studies, many=True).data)
+
     @action(detail=True, methods=["get"], url_path="viewer-config")
     def viewer_config(self, request, pk=None):
         """What the React viewer needs to open this study via the authorised Django DICOMweb proxy."""
@@ -94,7 +112,15 @@ class StudyViewSet(viewsets.ModelViewSet):
         })
 
 
-_STUDY_UID_RE = re.compile(r"^studies/([^/]+)")
+class OrthancStream:
+    def __init__(self, response):
+        self.response = response
+
+    def __iter__(self):
+        return self.response.iter_content(chunk_size=64 * 1024)
+
+    def close(self):
+        self.response.close()
 
 
 class DicomWebProxyView(APIView):
@@ -113,36 +139,35 @@ class DicomWebProxyView(APIView):
 
     def _forward(self, request, subpath=""):
         user = request.user
+        parts = subpath.rstrip("/").split("/")
+        if parts[0] not in {"studies", "series", "instances"} or any(
+            not re.fullmatch(r"[A-Za-z0-9]+(?:[.,_-][A-Za-z0-9]+)*", part) for part in parts
+        ):
+            return Response({"detail": "Unsupported DICOMweb path."}, status=403)
         if user.role not in ("admin", "clinical"):
-            m = _STUDY_UID_RE.match(subpath.lstrip("/"))
-            if not m:
+            if parts[0] != "studies" or len(parts) < 2:
                 return Response({"detail": "Patients may only access their own studies."}, status=403)
-            study_uid = m.group(1)
-            if not ImagingStudy.objects.filter(orthanc_study_uid=study_uid, patient__user=user).exists():
+            if not ImagingStudy.objects.filter(orthanc_study_uid=parts[1], patient__user=user).exists():
                 return Response({"detail": "Study not found."}, status=404)
 
-        target = f"{settings.ORTHANC_URL.rstrip('/')}/dicom-web/{subpath.lstrip('/')}"
-        headers = {}
-        if "HTTP_ACCEPT" in request.META:
-            headers["Accept"] = request.META["HTTP_ACCEPT"]
-
+        target = f"{settings.ORTHANC_URL.rstrip('/')}/dicom-web/{subpath}"
         try:
             upstream = requests.request(
-                method=request.method,
-                url=target,
-                params=request.GET,
-                headers=headers,
+                request.method, target, params=list(request.query_params.lists()),
+                headers={"Accept": request.headers.get("Accept", "*/*"), "Accept-Encoding": "identity"},
                 auth=(settings.ORTHANC_USER, settings.ORTHANC_PASSWORD),
-                timeout=30,
+                timeout=(5, 30), stream=True, allow_redirects=False,
             )
-        except requests.RequestException as exc:
-            return Response({"detail": f"Orthanc unreachable: {exc}"}, status=502)
-
-        resp = HttpResponse(
-            upstream.content,
-            status=upstream.status_code,
+        except requests.RequestException:
+            return Response({"detail": "Orthanc unreachable."}, status=502)
+        if 300 <= upstream.status_code < 400:
+            upstream.close()
+            return Response({"detail": "Unexpected Orthanc redirect."}, status=502)
+        response = StreamingHttpResponse(
+            OrthancStream(upstream), status=upstream.status_code,
             content_type=upstream.headers.get("Content-Type", "application/octet-stream"),
         )
-        if "Content-Length" in upstream.headers:
-            resp["Content-Length"] = upstream.headers["Content-Length"]
-        return resp
+        response["Cache-Control"] = "private, no-store"
+        if "Content-Length" in upstream.headers and "Content-Encoding" not in upstream.headers:
+            response["Content-Length"] = upstream.headers["Content-Length"]
+        return response

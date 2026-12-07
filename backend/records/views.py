@@ -59,6 +59,12 @@ class FollowUpAppointmentSerializer(serializers.ModelSerializer):
 
 
 class RecordSerializer(serializers.ModelSerializer):
+    ai_reports = serializers.SerializerMethodField()
+
+    def get_ai_reports(self, obj):
+        return [report.pk for report in obj.aireport_set.all()
+                if report.status in ("accepted", "edited") and report.study.patient_id == obj.patient_id]
+
     doctor_name = serializers.StringRelatedField(source="doctor")
     appointment_start_time = serializers.DateTimeField(source="appointment.start_time", read_only=True, allow_null=True)
     follow_up_appointment = FollowUpAppointmentSerializer(read_only=True)
@@ -71,7 +77,7 @@ class RecordSerializer(serializers.ModelSerializer):
         model = MedicalRecord
         fields = ["id", "patient", "doctor", "doctor_name", "appointment", "appointment_start_time", "notes", "created_at",
                   "follow_up_recommendation", "follow_up_appointment",
-                  "diagnoses", "prescriptions", "diagnoses_in", "prescriptions_in"]
+                  "ai_reports", "diagnoses", "prescriptions", "diagnoses_in", "prescriptions_in"]
         read_only_fields = ["doctor", "created_at"]
 
     def get_diagnoses(self, obj):
@@ -113,7 +119,7 @@ class RecordViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         return self.scope(MedicalRecord.objects.select_related("doctor__user", "appointment", "follow_up_appointment")
-                          .prefetch_related("diagnoses__icd10_code", "prescriptions").order_by("-created_at"))
+                          .prefetch_related("diagnoses__icd10_code", "prescriptions", "aireport_set__study").order_by("-created_at"))
 
     def get_permissions(self):
         if self.action == "chart":
