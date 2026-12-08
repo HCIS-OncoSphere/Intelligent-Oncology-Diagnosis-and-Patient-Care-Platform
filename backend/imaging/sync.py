@@ -26,6 +26,30 @@ def modality(tags):
     return value if value in dict(MODALITIES) else "OT"
 
 
+def study_date(api, base, tags, series_entries):
+    if tags.get("StudyDate"):
+        return datetime.strptime(tags["StudyDate"], "%Y%m%d").date()
+
+    # De-identified studies can omit StudyDate while keeping dates on the slices.
+    for entry in series_entries:
+        if not entry["Instances"]:
+            continue
+        instance_id = entry["Instances"][0]
+        if not re.fullmatch(r"[a-fA-F0-9-]+", instance_id):
+            raise ValueError("Invalid Orthanc instance ID")
+        response = api.get(
+            f"{base}/instances/{instance_id}/simplified-tags",
+            timeout=(5, 30), allow_redirects=False,
+        )
+        response.raise_for_status()
+        instance_tags = response.json()
+        for key in ("AcquisitionDate", "SeriesDate", "ContentDate"):
+            if instance_tags.get(key):
+                return datetime.strptime(instance_tags[key], "%Y%m%d").date()
+
+    raise ValueError("Study and instance dates are missing")
+
+
 def sync_studies(patient, user):
     base = settings.ORTHANC_URL.rstrip("/")
     with requests.Session() as api:
@@ -43,15 +67,16 @@ def sync_studies(patient, user):
                 raise ValueError("Invalid Orthanc ID")
             response = api.get(f"{base}/studies/{orthanc_id}/series", timeout=(5, 30), allow_redirects=False)
             response.raise_for_status()
+            series_entries = response.json()
             series = []
-            for entry in response.json():
+            for entry in series_entries:
                 tags = entry["MainDicomTags"]
                 series.append((uid(tags["SeriesInstanceUID"]), modality(tags), len(entry["Instances"])))
             tags = item["MainDicomTags"]
             matches.append((uid(tags["StudyInstanceUID"]), {
                 "modality": series[0][1] if series else "OT",
                 "description": tags.get("StudyDescription", "")[:200],
-                "study_date": datetime.strptime(tags["StudyDate"], "%Y%m%d").date(),
+                "study_date": study_date(api, base, tags, series_entries),
             }, series))
 
     studies = []

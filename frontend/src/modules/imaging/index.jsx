@@ -50,6 +50,7 @@ function SyncStudies({ onSynced }) {
   const [mrn, setMrn] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [result, setResult] = useState(null);
 
   async function sync(event) {
     event.preventDefault();
@@ -57,10 +58,11 @@ function SyncStudies({ onSynced }) {
     if (busy || !patientMrn) return;
     setBusy(true);
     setMsg(null);
+    setResult(null);
     try {
       const studies = await api("/imaging/studies/sync/", { method: "POST", body: { mrn: patientMrn } });
       await onSynced();
-      setMsg({ ok: true, text: `Synced ${studies.length} ${studies.length === 1 ? "study" : "studies"} for ${patientMrn}.` });
+      setResult({ studies, patientMrn });
     } catch (error) {
       setMsg({ ok: false, text: errorText(error) });
     } finally {
@@ -76,6 +78,20 @@ function SyncStudies({ onSynced }) {
         {busy ? "Syncing…" : "Sync by MRN"}
       </button>
       <Msg m={msg} />
+      {result && (
+        <div role="status">
+          <p>Synced {result.studies.length} {result.studies.length === 1 ? "study" : "studies"} for {result.patientMrn}.</p>
+          <ul>
+            {result.studies.map((study) => (
+              <li key={study.id}>
+                <a href={`/dicom-viewer?study=${study.id}`} target="_blank" rel="noopener noreferrer">
+                  Open {study.description || study.modality} ({study.study_date})
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </form>
   );
 }
