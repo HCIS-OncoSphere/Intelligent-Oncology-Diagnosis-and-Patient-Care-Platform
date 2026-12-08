@@ -1,3 +1,4 @@
+
 import importlib.util
 import json
 import threading
@@ -151,30 +152,25 @@ class ReportSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def create(self, data):
         fs = data.pop("findings_in", [])
-        rep = AIReport.objects.create(**data)  # always starts as pending_review
+        rep = AIReport.objects.create(**data)
         for f in fs:
             AIFinding.objects.create(report=rep, **f)
         return rep
 
+
 class PatientFindingSerializer(serializers.ModelSerializer):
+    text = serializers.SerializerMethodField()
+
     class Meta:
         model = AIFinding
-        fields = [
-            "id",
-            "label",
-            "confidence",
-            "slice_index",
-            "instance_number",
-            "approx_diameter_mm",
-            "location_json",
-            "review_status",
-            "edited_text",
-        ]
-        read_only_fields = fields
+        fields = ["id", "text", "slice_index", "approx_diameter_mm"]
+
+    def get_text(self, obj):
+        return obj.edited_text or obj.label
 
 
 class PatientReportSerializer(serializers.ModelSerializer):
-    findings = PatientFindingSerializer(many=True, read_only=True)
+    findings = serializers.SerializerMethodField()
     study_description = serializers.SerializerMethodField()
     study_modality = serializers.CharField(source="study.modality", read_only=True)
     study_body_part = serializers.CharField(source="study.body_part", read_only=True)
@@ -195,11 +191,16 @@ class PatientReportSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    def get_findings(self, obj):
+        kept = [f for f in obj.findings.all() if f.review_status != "rejected"]
+        return PatientFindingSerializer(kept, many=True).data
+
     def get_study_description(self, obj):
         if obj.study.description:
             return obj.study.description
         parts = [obj.study.modality, obj.study.body_part]
         return " · ".join(p for p in parts if p) or f"Study #{obj.study_id}"
+
 
 class AnalyzeIn(serializers.Serializer):
     study = serializers.PrimaryKeyRelatedField(queryset=ImagingStudy.objects.all())
@@ -243,8 +244,11 @@ def _verified_series_for_study(study, requested_dir=None):
             for path in files:
                 if not path.resolve().is_relative_to(root):
                     break
-                header = pydicom.dcmread(path, stop_before_pixels=True,
-                                         specific_tags=["StudyInstanceUID", "SeriesInstanceUID"])
+                header = pydicom.dcmread(
+                    path,
+                    stop_before_pixels=True,
+                    specific_tags=["StudyInstanceUID", "SeriesInstanceUID"],
+                )
                 uid = getattr(header, "SeriesInstanceUID", None)
                 if getattr(header, "StudyInstanceUID", None) != study.orthanc_study_uid or not uid:
                     break
@@ -261,9 +265,18 @@ def _verified_series_for_study(study, requested_dir=None):
 def _study_inference(study, model, threshold, dicom_dir):
     verified = _verified_series_for_study(study, dicom_dir)
     if dicom_dir and verified is None:
-        raise serializers.ValidationError({"dicom_dir": "Select a matching series under the configured DICOM root."})
+        raise serializers.ValidationError({
+            "dicom_dir": "Select a matching series under the configured DICOM root."
+        })
+
     # With no verified input, allow only the existing study-specific demo output.
-    result = run_inference(study, model, threshold=threshold, dicom_dir=verified, allow_live=bool(verified))
+    result = run_inference(
+        study,
+        model,
+        threshold=threshold,
+        dicom_dir=verified,
+        allow_live=bool(verified),
+    )
     if result.get("mode") == "monai_pilot_output":
         source = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
         if source["study_instance_uid"] != study.orthanc_study_uid:
@@ -334,6 +347,12 @@ class ReportViewSet(viewsets.ModelViewSet):
         thresh = resolve_threshold(model=model, explicit=d.get("threshold"))
         dicom_dir = (d.get("dicom_dir") or "").strip() or None
 
+        # Refuse an invalid folder before creating a background job.
+        if dicom_dir and _verified_series_for_study(study, dicom_dir) is None:
+            raise serializers.ValidationError({
+                "dicom_dir": "Select a matching series under the configured DICOM root."
+            })
+
         if d.get("async_run"):
             rep = AIReport.objects.create(
                 study=study,
@@ -396,6 +415,7 @@ class ReportViewSet(viewsets.ModelViewSet):
 
         if d["action"] == "edit" and not d.get("finding_edits") and "summary" not in d:
             return Response({"detail": "Provide finding_edits and/or summary when editing."}, status=400)
+
         # Claim the pending review before changing findings or writing its audit entry.
         rep.status = {
             "accept": AIReport.Status.ACCEPTED,
@@ -463,6 +483,7 @@ class ReportViewSet(viewsets.ModelViewSet):
         resp["X-CDSS-Dicom-Source"] = "study"
         resp["Cache-Control"] = "private, max-age=60"
         return resp
+
 
 class MyReportViewSet(viewsets.ReadOnlyModelViewSet):
     """Patients can view only their own completed, clinician-reviewed reports."""

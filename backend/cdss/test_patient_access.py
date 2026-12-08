@@ -1,3 +1,4 @@
+
 """Patient-side access to AI reports (My imaging) and the permission fixes found in the Phase 3 review.
 
 Run:  python manage.py test cdss.test_patient_access
@@ -93,7 +94,22 @@ class PatientReportAccessTests(BaseCase):
     def test_report_cannot_be_attached_to_another_patients_record(self):
         other = MedicalRecord.objects.create(patient=self.pt2, doctor=self.doctor, notes="x")
         self.as_doctor()
-        r = self.c.post("/api/cdss/reports/", {"study": self.s1.id, "model": self.model.id, "record": other.id}, format="json")
+
+        # "record" is read-only on create, so it is ignored.
+        r = self.c.post(
+            "/api/cdss/reports/",
+            {"study": self.s1.id, "model": self.model.id, "record": other.id},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 201)
+        self.assertIsNone(AIReport.objects.get(pk=r.data["id"]).record)
+
+        # The same record must be rejected if supplied during clinician review.
+        r = self.c.post(
+            f"/api/cdss/reports/{r.data['id']}/review/",
+            {"action": "accept", "record": other.id},
+            format="json",
+        )
         self.assertEqual(r.status_code, 400)
         self.assertIn("record", r.data)
 
@@ -104,3 +120,4 @@ class PatientReportAccessTests(BaseCase):
         self.assertIn("dicom_dir", r.data)
         r = self.c.post("/api/cdss/reports/analyze/", {"study": self.s1.id, "model": self.model.id, "dicom_dir": "../../.."}, format="json")
         self.assertEqual(r.status_code, 400)
+        self.assertIn("dicom_dir", r.data)
