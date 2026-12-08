@@ -300,15 +300,17 @@ export function EmbeddedDicomViewer({
                 }
               }
             }
-            tg.setToolActive(WindowLevelTool.toolName, {
-              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
-            });
-            tg.setToolActive(PanTool.toolName, {
-              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
-            });
-            tg.setToolActive(ZoomTool.toolName, {
-              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
-            });
+            if (!effectiveReadOnly) {
+              tg.setToolActive(WindowLevelTool.toolName, {
+                bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
+              });
+              tg.setToolActive(PanTool.toolName, {
+                bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
+              });
+              tg.setToolActive(ZoomTool.toolName, {
+                bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
+              });
+            }
             tg.setToolActive(StackScrollTool.toolName, {
               bindings: [{ mouseButton: ToolsEnums.MouseBindings.Wheel }],
             });
@@ -787,6 +789,7 @@ export function EmbeddedDicomViewer({
 
   // 7. Switch primary mouse tool (for 2D stack or MPR)
   const selectTool = (toolName) => {
+    if (effectiveReadOnly) return;
     const isStack = viewMode === "stack";
     const tgId = isStack ? stackTgId : mprTgId;
     const toolsList = isStack ? STACK_TOOLS : MPR_TOOLS;
@@ -819,6 +822,7 @@ export function EmbeddedDicomViewer({
   };
 
   const rotate90 = () => {
+    if (effectiveReadOnly) return;
     const viewport = engineRef.current?.getViewport(stackVpId);
     if (!viewport) return;
     const { rotation = 0 } = viewport.getProperties();
@@ -827,6 +831,7 @@ export function EmbeddedDicomViewer({
   };
 
   const resetView = () => {
+    if (effectiveReadOnly) return;
     const engine = engineRef.current;
     if (!engine) return;
     for (const vp of engine.getViewports()) {
@@ -931,57 +936,59 @@ export function EmbeddedDicomViewer({
           {effectiveReadOnly && <span className="dv-ro-pill" title="Read-only"><Icon name="lock" size={12} /></span>}
         </div>
 
-        <div className="dv-tool-group">
-          {activeToolbarTools.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              title={t.title}
-              aria-label={t.title}
-              className={`dv-icon-btn${currentSelectedTool === t.id ? " active" : ""}`}
-              onClick={() => selectTool(t.id)}
-            >
-              <Icon name={t.icon} size={15} />
-            </button>
-          ))}
-          {viewMode === "stack" && (
+        {!effectiveReadOnly && (
+          <div className="dv-tool-group">
+            {activeToolbarTools.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                title={t.title}
+                aria-label={t.title}
+                className={`dv-icon-btn${currentSelectedTool === t.id ? " active" : ""}`}
+                onClick={() => selectTool(t.id)}
+              >
+                <Icon name={t.icon} size={15} />
+              </button>
+            ))}
+            {viewMode === "stack" && (
+              <button
+                type="button"
+                className="dv-icon-btn"
+                title="Rotate 90° clockwise"
+                aria-label="Rotate 90° clockwise"
+                onClick={rotate90}
+              >
+                <Icon name="rotateCw" size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="dv-icon-btn"
-              title="Rotate 90° clockwise"
-              aria-label="Rotate 90° clockwise"
-              onClick={rotate90}
+              title="Reset zoom, pan, rotation & W/L"
+              aria-label="Reset view"
+              onClick={resetView}
             >
-              <Icon name="rotateCw" size={15} />
+              <Icon name="refreshCw" size={15} />
             </button>
-          )}
-          <button
-            type="button"
-            className="dv-icon-btn"
-            title="Reset zoom, pan, rotation & W/L"
-            aria-label="Reset view"
-            onClick={resetView}
-          >
-            <Icon name="refreshCw" size={15} />
-          </button>
 
-          {has3d && (
-            <select
-              className="dv-preset-select"
-              value={volumePreset}
-              onChange={(e) => setVolumePreset(e.target.value)}
-              title="3D volume rendering preset"
-              aria-label="3D volume rendering preset"
-            >
-              {DEFAULT_PRESET_LIST.map((name) => (
-                <option key={name} value={name}>{name}</option>
-              ))}
-            </select>
-          )}
-        </div>
+            {has3d && (
+              <select
+                className="dv-preset-select"
+                value={volumePreset}
+                onChange={(e) => setVolumePreset(e.target.value)}
+                title="3D volume rendering preset"
+                aria-label="3D volume rendering preset"
+              >
+                {DEFAULT_PRESET_LIST.map((name) => (
+                  <option key={name} value={name}>{name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         <div className="dv-tools">
-          {!(isCompareChild && syncedViewMode) && (
+          {!effectiveReadOnly && !(isCompareChild && syncedViewMode) && (
             <div className="dv-mode-switch" role="group" aria-label="View mode">
               {VIEW_MODES.map((m) => (
                 <button
@@ -1018,7 +1025,7 @@ export function EmbeddedDicomViewer({
               </span>
             </button>
           )}
-          {!isCompareChild && (
+          {!effectiveReadOnly && !isCompareChild && (
             <button
               type="button"
               className={`dv-icon-btn${compareOpen ? " active" : ""}`}

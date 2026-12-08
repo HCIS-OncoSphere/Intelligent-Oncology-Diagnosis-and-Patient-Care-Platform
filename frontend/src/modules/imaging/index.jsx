@@ -46,7 +46,7 @@ function RegisterStudy({ onCreated }) {
   );
 }
 
-function SyncStudies({ onSynced }) {
+function SyncStudies({ onSynced, canOpen = true }) {
   const [mrn, setMrn] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -84,9 +84,15 @@ function SyncStudies({ onSynced }) {
           <ul>
             {result.studies.map((study) => (
               <li key={study.id}>
-                <a href={`/dicom-viewer?study=${study.id}`} target="_blank" rel="noopener noreferrer">
-                  Open {study.description || study.modality} ({study.study_date})
-                </a>
+                {canOpen ? (
+                  <a href={`/dicom-viewer?study=${study.id}`} target="_blank" rel="noopener noreferrer">
+                    Open {study.description || study.modality} ({study.study_date})
+                  </a>
+                ) : (
+                  <span>
+                    {study.description || study.modality} ({study.study_date})
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -98,28 +104,31 @@ function SyncStudies({ onSynced }) {
 
 function Imaging({ me }) {
   const staff = me.role === "clinical" || me.role === "admin";
+  const canOpen = me.role !== "admin";
   const [rows, load] = useList("/imaging/studies/");
 
   return (
     <>
-      {staff && <SyncStudies onSynced={load} />}
+      {staff && <SyncStudies onSynced={load} canOpen={canOpen} />}
       {staff && <RegisterStudy onCreated={load} />}
       <Table
-        head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ""]}
+        head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ...(canOpen ? [""] : [])]}
         empty="No studies yet."
         rows={rows.map((s) => (
           <tr key={s.id}>
             <td>{s.study_date}</td>
             {staff && <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>}
             <td>{s.modality}</td><td>{s.body_part}</td><td>{s.series.length}</td>
-            <td>
-              <button
-                type="button"
-                onClick={() => window.open(`/dicom-viewer?study=${s.id}`, "_blank", "noopener")}
-              >
-                Open
-              </button>
-            </td>
+            {canOpen && (
+              <td>
+                <button
+                  type="button"
+                  onClick={() => window.open(`/dicom-viewer?study=${s.id}`, "_blank", "noopener")}
+                >
+                  Open
+                </button>
+              </td>
+            )}
           </tr>
         ))}
       />
