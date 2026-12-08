@@ -2,7 +2,7 @@
   "info": {
     "name": "1_Accounts_Patients",
     "_postman_id": "1-accounts-patients-v2",
-    "description": "Postman collection for Accounts (Authentication, Users, RBAC) and Patients (MRN, Demographics, Profile Isolation). Run folder 0 first.",
+    "description": "Postman collection for Accounts (Authentication, Users, RBAC) and Patients (MRN, Demographics, Profile Isolation). Run folder 0 first (needs `python manage.py seed`). Self-registered patients sign in with their email; the admin Create-user call needs an email. Safe to re-run: every request that creates something uses {{$timestamp}}.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [
@@ -277,7 +277,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"username\": \"pm_{{$timestamp}}\",\n  \"password\": \"Secret1234\",\n  \"email\": \"pm@example.com\",\n  \"first_name\": \"Postman\",\n  \"last_name\": \"Tester\",\n  \"date_of_birth\": \"1995-03-10\",\n  \"gender\": \"F\",\n  \"phone\": \"01011112222\"\n}",
+              "raw": "{\n  \"password\": \"Secret1234\",\n  \"email\": \"pm_{{$timestamp}}@example.com\",\n  \"first_name\": \"Postman\",\n  \"last_name\": \"Tester\",\n  \"date_of_birth\": \"1995-03-10\",\n  \"gender\": \"F\",\n  \"phone\": \"01011112222\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -291,8 +291,10 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 201', function () { pm.expect([201]).to.include(pm.response.code); });",
-                  "pm.collectionVariables.set('onco_new_username', JSON.parse(pm.request.body.raw).username);"
+                  "pm.test('Status is 201', function () { pm.expect(pm.response.code).to.eql(201); });",
+                  "pm.test('Created as a patient', function () { pm.expect(pm.response.json().role).to.eql('patient'); });",
+                  "// patients sign in with their email; the server makes the username from it",
+                  "pm.collectionVariables.set('onco_new_email', JSON.parse(pm.request.body.raw).email);"
                 ]
               }
             }
@@ -373,7 +375,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"username\": \"{{onco_new_username}}\",\n  \"password\": \"Secret1234\"\n}",
+              "raw": "{\n  \"username\": \"{{onco_new_email}}\",\n  \"password\": \"Secret1234\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -387,10 +389,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });",
+                  "pm.test('Status is 200', function () { pm.expect(pm.response.code).to.eql(200); });",
                   "try { const j = pm.response.json(); pm.collectionVariables.set('onco_new_token', String(j.access)); } catch (e) {}",
-                  "try { const j = pm.response.json(); pm.collectionVariables.set('onco_refresh_token', String(j.refresh)); } catch (e) {}",
-                  ""
+                  "try { const j = pm.response.json(); pm.collectionVariables.set('onco_refresh_token', String(j.refresh)); } catch (e) {}"
                 ]
               }
             }
@@ -597,7 +598,7 @@
             },
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"username\": \"dr_{{$timestamp}}\",\n  \"password\": \"Doctor12345\",\n  \"role\": \"clinical\",\n  \"first_name\": \"Test\",\n  \"last_name\": \"Doctor\",\n  \"specialty\": \"Radiology\",\n  \"license_no\": \"LIC-{{$timestamp}}\"\n}",
+              "raw": "{\n  \"username\": \"dr_{{$timestamp}}\",\n  \"email\": \"dr_{{$timestamp}}@example.com\",\n  \"password\": \"Doctor12345\",\n  \"role\": \"clinical\",\n  \"first_name\": \"Test\",\n  \"last_name\": \"Doctor\",\n  \"specialty\": \"Radiology\",\n  \"license_no\": \"LIC-{{$timestamp}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -611,9 +612,9 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Status is 201', function () { pm.expect([201]).to.include(pm.response.code); });",
-                  "try { const j = pm.response.json(); pm.collectionVariables.set('onco_user_id', String(j.id)); } catch (e) {}",
-                  ""
+                  "pm.test('Status is 201', function () { pm.expect(pm.response.code).to.eql(201); });",
+                  "pm.test('Created as clinical staff', function () { pm.expect(pm.response.json().role).to.eql('clinical'); });",
+                  "try { const j = pm.response.json(); pm.collectionVariables.set('onco_user_id', String(j.id)); } catch (e) {}"
                 ]
               }
             }

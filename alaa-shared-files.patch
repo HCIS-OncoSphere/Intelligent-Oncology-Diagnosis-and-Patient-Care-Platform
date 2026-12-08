@@ -1,0 +1,234 @@
+diff -ruN a/backend/accounts/permissions.py b/backend/accounts/permissions.py
+--- a/backend/accounts/permissions.py	2026-12-07 23:20:01.249771972 +0000
++++ b/backend/accounts/permissions.py	2026-12-07 23:20:01.250934946 +0000
+@@ -40,3 +40,12 @@
+ 
+     def has_object_permission(self, request, view, obj):
+         return self.has_permission(request, view)
++
++
++class IsPatientRole(BasePermission):
++    """Signed-in patients only (the "My ..." pages). Rows are still limited to the patient's own data in the view."""
++    def has_permission(self, request, view):
++        return _role(request) == "patient"
++
++    def has_object_permission(self, request, view, obj):
++        return self.has_permission(request, view)
+diff -ruN a/backend/cdss/urls.py b/backend/cdss/urls.py
+--- a/backend/cdss/urls.py	2026-12-07 23:20:01.260869759 +0000
++++ b/backend/cdss/urls.py	2026-12-07 23:20:01.262011865 +0000
+@@ -1,8 +1,9 @@
+ from rest_framework.routers import SimpleRouter
+ 
+-from .views import AIModelViewSet, ReportViewSet
++from .views import AIModelViewSet, MyReportViewSet, ReportViewSet
+ 
+ router = SimpleRouter()
+ router.register("cdss/models", AIModelViewSet, basename="ai-model")
+ router.register("cdss/reports", ReportViewSet, basename="ai-report")
++router.register("cdss/my-reports", MyReportViewSet, basename="ai-my-report")
+ urlpatterns = router.urls
+diff -ruN a/backend/cdss/views.py b/backend/cdss/views.py
+--- a/backend/cdss/views.py	2026-12-07 23:20:01.255420960 +0000
++++ b/backend/cdss/views.py	2026-12-07 23:20:01.256592953 +0000
+@@ -1,5 +1,6 @@
+ import importlib.util
+ import threading
++from pathlib import Path
+ 
+ from django.db import close_old_connections, transaction
+ from django.http import HttpResponse
+@@ -8,7 +9,7 @@
+ from rest_framework.decorators import action
+ from rest_framework.response import Response
+ 
+-from accounts.permissions import IsAdminRole, IsStaffRole
++from accounts.permissions import IsAdminRole, IsPatientRole, IsStaffRole
+ from imaging.models import ImagingStudy
+ from records.models import MedicalRecord
+ 
+@@ -145,6 +146,12 @@
+             return None
+         return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
+ 
++    def validate(self, attrs):
++        study, record = attrs.get("study"), attrs.get("record")
++        if study and record and record.patient_id != study.patient_id:
++            raise serializers.ValidationError({"record": ["Medical record belongs to a different patient."]})
++        return attrs
++
+     @transaction.atomic
+     def create(self, data):
+         fs = data.pop("findings_in", [])
+@@ -161,6 +168,20 @@
+     async_run = serializers.BooleanField(required=False, default=False)
+     dicom_dir = serializers.CharField(required=False, allow_blank=True)
+ 
++    def validate_dicom_dir(self, value):
++        """A path typed by staff is read from the server's disk, so it must stay inside the DICOM root."""
++        value = (value or "").strip()
++        if not value:
++            return value
++        root = DEFAULT_DICOM_ROOT.resolve()
++        try:
++            path = Path(value).resolve()
++        except (OSError, RuntimeError, ValueError):
++            raise serializers.ValidationError("Invalid folder path.")
++        if path != root and root not in path.parents:
++            raise serializers.ValidationError("The folder must be inside the server's DICOM data folder.")
++        return str(path)
++
+ 
+ class ReviewIn(serializers.Serializer):
+     action = serializers.ChoiceField(choices=["accept", "reject", "edit"])
+@@ -352,3 +373,63 @@
+         resp["X-CDSS-Dicom-Source"] = source_tag
+         resp["Cache-Control"] = "private, max-age=60"
+         return resp
++
++
++class PatientFindingSerializer(serializers.ModelSerializer):
++    """What a patient sees of one finding: the label (or the clinician's edited wording) and where it is. No AI confidence."""
++    text = serializers.SerializerMethodField()
++
++    class Meta:
++        model = AIFinding
++        fields = ["id", "label", "text", "slice_index", "approx_diameter_mm"]
++
++    def get_text(self, obj):
++        return obj.edited_text or obj.label
++
++
++class PatientReportSerializer(serializers.ModelSerializer):
++    """A clinician-reviewed report as the patient sees it. Deliberately leaves out the model name and version,
++    confidence scores, heat-map path, error text, the review comments and the linked record."""
++    study_description = serializers.SerializerMethodField()
++    modality = serializers.CharField(source="study.modality", read_only=True)
++    body_part = serializers.CharField(source="study.body_part", read_only=True)
++    study_date = serializers.DateField(source="study.study_date", read_only=True)
++    reviewed_by_name = serializers.SerializerMethodField()
++    findings = serializers.SerializerMethodField()
++
++    class Meta:
++        model = AIReport
++        fields = ["id", "study", "study_description", "modality", "body_part", "study_date", "status", "summary",
++                  "reviewed_by_name", "reviewed_at", "findings"]
++
++    def get_study_description(self, obj):
++        return obj.study.description or " · ".join(p for p in (obj.study.modality, obj.study.body_part) if p) or f"Study #{obj.study_id}"
++
++    def get_reviewed_by_name(self, obj):
++        u = obj.reviewed_by
++        return (u.get_full_name() or u.username) if u else None
++
++    def get_findings(self, obj):
++        rows = [f for f in obj.findings.all() if f.review_status != "rejected"]
++        return PatientFindingSerializer(rows, many=True).data
++
++
++class MyReportViewSet(viewsets.ReadOnlyModelViewSet):
++    """GET /api/cdss/my-reports/  The signed-in patient's own reports, and only those a clinician has accepted or edited.
++    Pending, rejected and failed reports never leave the clinic side."""
++    serializer_class = PatientReportSerializer
++    permission_classes = [IsPatientRole]
++
++    def get_queryset(self):
++        qs = (
++            AIReport.objects.filter(
++                study__patient__user=self.request.user,
++                status__in=[AIReport.Status.ACCEPTED, AIReport.Status.EDITED],
++                job_status=AIReport.JobStatus.COMPLETED,
++            )
++            .select_related("study", "reviewed_by")
++            .prefetch_related("findings")
++            .order_by("-reviewed_at", "-id")
++        )
++        sid = self.request.query_params.get("study")
++        return qs.filter(study_id=sid) if sid else qs
+diff -ruN a/backend/imaging/views.py b/backend/imaging/views.py
+--- a/backend/imaging/views.py	2026-12-07 23:20:01.266405667 +0000
++++ b/backend/imaging/views.py	2026-12-07 23:20:01.267671205 +0000
+@@ -32,6 +32,14 @@
+         u = obj.patient.user
+         return u.get_full_name() or u.username
+ 
++    def validate(self, attrs):
++        # a study can only be linked to one of its own patient's appointments
++        patient = attrs.get("patient") or (self.instance.patient if self.instance else None)
++        appt = attrs.get("appointment")
++        if appt and patient and appt.patient_id != patient.id:
++            raise serializers.ValidationError({"appointment": ["This appointment belongs to a different patient."]})
++        return attrs
++
+     def create(self, data):
+         series = data.pop("series_in", [])
+         study = ImagingStudy.objects.create(uploaded_by=self.context["request"].user, **data)
+diff -ruN a/frontend/src/modules/imaging/index.jsx b/frontend/src/modules/imaging/index.jsx
+--- a/frontend/src/modules/imaging/index.jsx	2026-12-07 23:20:01.277703687 +0000
++++ b/frontend/src/modules/imaging/index.jsx	2026-12-07 23:20:01.278838441 +0000
+@@ -81,4 +81,4 @@
+   );
+ }
+ 
+-export default { id: "imaging", label: "Imaging", order: 50, roles: ["patient", "clinical", "admin"], Component: Imaging };
++export default { id: "imaging", label: "Imaging", order: 50, roles: ["clinical", "admin"], Component: Imaging };
+diff -ruN a/frontend/src/shared/EmbeddedDicomViewer.jsx b/frontend/src/shared/EmbeddedDicomViewer.jsx
+--- a/frontend/src/shared/EmbeddedDicomViewer.jsx	2026-12-07 23:20:01.272189229 +0000
++++ b/frontend/src/shared/EmbeddedDicomViewer.jsx	2026-12-07 23:20:01.273351557 +0000
+@@ -73,14 +73,16 @@
+               {showOverlays ? "Hide AI boxes" : "Show AI boxes"} ({overlays.length})
+             </button>
+           )}
+-          <button
+-            type="button"
+-            className="sm"
+-            onClick={() => setShowMeta((v) => !v)}
+-            aria-expanded={showMeta}
+-          >
+-            {showMeta ? "Hide DICOM config" : "DICOM config"}
+-          </button>
++          {!effectiveReadOnly && (
++            <button
++              type="button"
++              className="sm"
++              onClick={() => setShowMeta((v) => !v)}
++              aria-expanded={showMeta}
++            >
++              {showMeta ? "Hide DICOM config" : "DICOM config"}
++            </button>
++          )}
+           {onClose && (
+             <button type="button" className="sm ghost" onClick={onClose} aria-label="Close viewer">
+               <Icon name="x" size={16} />
+@@ -124,13 +126,16 @@
+             <div className="dv-center-note">
+               <Icon name="layers" size={34} />
+               <strong>Cornerstone3D Viewer Mount</strong>
+-              <p>
+-                Connected to <code>{cfg?.dicomweb_root || "DICOMweb"}</code>
+-                {activeSeriesUid ? <> · Series <code>{activeSeriesUid}</code></> : null}
+-                {activeSlice != null ? <> · Slice #{activeSlice}</> : null}
+-              </p>
++              {/* server addresses and UIDs are for staff; a read-only (patient) viewer never prints them */}
++              {!effectiveReadOnly && (
++                <p>
++                  Connected to <code>{cfg?.dicomweb_root || "DICOMweb"}</code>
++                  {activeSeriesUid ? <> · Series <code>{activeSeriesUid}</code></> : null}
++                  {activeSlice != null ? <> · Slice #{activeSlice}</> : null}
++                </p>
++              )}
+               <small>
+-                Study UID: <code>{cfg?.study_uid || study.orthanc_study_uid}</code> ·{" "}
++                {!effectiveReadOnly && <>Study UID: <code>{cfg?.study_uid || study.orthanc_study_uid}</code> · </>}
+                 {effectiveReadOnly ? "Read-only mode" : "Interactive clinician mode (zoom, pan, W/L, MPR, 3D ready)"}
+               </small>
+             </div>
+@@ -162,7 +167,7 @@
+         )}
+       </div>
+ 
+-      {showMeta && cfg && (
++      {showMeta && cfg && !effectiveReadOnly && (
+         <pre className="dv-meta">{JSON.stringify(cfg, null, 2)}</pre>
+       )}
+     </section>
