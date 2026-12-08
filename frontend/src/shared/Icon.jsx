@@ -58,6 +58,15 @@ const PATHS = {
   maximize: "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7",
   sliders: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
   eye: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  bidirectional: "M7 17L17 7M7 7l10 10M14 7h3v3M10 17H7v-3",
+  angle: "M4 19L12 5M4 19h16M9 14a7 7 0 0 1 4 5",
+  circle: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
+  rectRoi: "M4 6h16v12H4z",
+  arrowNote: "M7 17L17 7M9 7h8v8M4 20h6",
+  probe: "M12 2v4M12 18v4M2 12h4M18 12h4M12 12h.01",
+  eraser: "M20 20H7L3 16a1 1 0 0 1 0-1.4l9.6-9.6a2 2 0 0 1 2.8 0l5.6 5.6a2 2 0 0 1 0 2.8L14 20",
+  save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8",
+  compare: "M9 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M12 2v20",
 };
 
 export function Icon({ name, size, className = "icon" }) {

@@ -330,6 +330,95 @@
   border-color: var(--accent);
   color: #fff;
 }
+.dv-icon-btn.saved {
+  background: #14532d;
+  border-color: #22c55e;
+  color: #bbf7d0;
+}
+.dv-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  margin: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #fff;
+  font-size: .78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.dv-save-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.dv-save-btn.saved {
+  background: #14532d;
+  border-color: #22c55e;
+  color: #bbf7d0;
+}
+.dv-save-btn.error {
+  background: #7f1d1d;
+  border-color: #ef4444;
+  color: #fecaca;
+}
+.dv-compare-wrap {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  align-items: stretch;
+}
+.dv-compare-wrap.dv-compare-fullscreen {
+  height: 100vh;
+}
+.dv-compare-wrap.dv-compare-fullscreen .dv-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.dv-compare-wrap.dv-compare-fullscreen .dv-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.dv-compare-wrap.dv-compare-fullscreen .dv-viewport-wrap {
+  height: 100%;
+  flex: 1;
+}
+.dv-compare-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 6px;
+}
+.dv-compare-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: #171128;
+  border: 1px solid #2b2144;
+  border-radius: var(--radius);
+  color: #e4dcf5;
+  font-size: .8rem;
+}
+.dv-compare-bar select {
+  flex: 1;
+  min-width: 0;
+  background: #221938;
+  color: #ece6f7;
+  border: 1px solid #362a57;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: .8rem;
+  margin: 0;
+}
+@media (max-width: 1100px) {
+  .dv-compare-wrap {
+    grid-template-columns: 1fr;
+  }
+}
 .dv-mode-switch {
   display: inline-flex;
   align-items: center;
@@ -408,6 +497,31 @@
 .dv-slice-ctrl input[type="range"] {
   width: 140px;
   accent-color: var(--accent);
+}
+.dv-vscroll {
+  position: absolute;
+  top: 40px;
+  bottom: 36px;
+  right: 8px;
+  width: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(13, 10, 22, 0.55);
+  border: 1px solid rgba(107, 85, 168, 0.35);
+  border-radius: 999px;
+  padding: 6px 0;
+  z-index: 4;
+}
+.dv-vscroll input[type="range"] {
+  writing-mode: vertical-lr;
+  direction: ltr;
+  width: 14px;
+  height: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: ns-resize;
+  background: transparent;
 }
 .dv-viewport-wrap {
   position: relative;

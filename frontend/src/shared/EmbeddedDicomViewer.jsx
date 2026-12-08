@@ -10,20 +10,32 @@ import {
   Enums,
   RenderingEngine,
   cache,
+  getRenderingEngine,
+  imageLoader,
   setVolumesForViewports,
+  utilities,
   volumeLoader,
 } from "@cornerstonejs/core";
 import {
+  AngleTool,
+  ArrowAnnotateTool,
+  BidirectionalTool,
   CrosshairsTool,
+  EllipticalROITool,
   Enums as ToolsEnums,
+  EraserTool,
   LengthTool,
   PanTool,
   PlanarRotateTool,
+  ProbeTool,
+  RectangleROITool,
   StackScrollTool,
+  SynchronizerManager,
   ToolGroupManager,
   TrackballRotateTool,
   WindowLevelTool,
   ZoomTool,
+  annotation,
 } from "@cornerstonejs/tools";
 import { api } from "../api.js";
 import { ensureCornerstoneInit, fetchSeriesImageIds } from "./cornerstoneInit.js";
@@ -45,7 +57,14 @@ const STACK_TOOLS = [
   { id: PanTool.toolName, icon: "move", title: "Pan image" },
   { id: PlanarRotateTool.toolName, icon: "rotateCw", title: "Free rotate" },
   { id: StackScrollTool.toolName, icon: "layers", title: "Scroll slices" },
-  { id: LengthTool.toolName, icon: "ruler", title: "Measure distance", clinicianOnly: true },
+  { id: LengthTool.toolName, icon: "ruler", title: "Measure length", clinicianOnly: true },
+  { id: BidirectionalTool.toolName, icon: "bidirectional", title: "Bidirectional RECIST measurement", clinicianOnly: true },
+  { id: AngleTool.toolName, icon: "angle", title: "Measure angle", clinicianOnly: true },
+  { id: EllipticalROITool.toolName, icon: "circle", title: "Elliptical ROI", clinicianOnly: true },
+  { id: RectangleROITool.toolName, icon: "rectRoi", title: "Rectangle ROI", clinicianOnly: true },
+  { id: ArrowAnnotateTool.toolName, icon: "arrowNote", title: "Arrow text annotation", clinicianOnly: true },
+  { id: ProbeTool.toolName, icon: "probe", title: "Pixel probe (HU / intensity)", clinicianOnly: true },
+  { id: EraserTool.toolName, icon: "eraser", title: "Erase annotation", clinicianOnly: true },
 ];
 
 const MPR_TOOLS = [
@@ -54,7 +73,14 @@ const MPR_TOOLS = [
   { id: ZoomTool.toolName, icon: "zoomIn", title: "Zoom in / out" },
   { id: PanTool.toolName, icon: "move", title: "Pan image" },
   { id: StackScrollTool.toolName, icon: "layers", title: "Scroll slices" },
-  { id: LengthTool.toolName, icon: "ruler", title: "Measure distance", clinicianOnly: true },
+  { id: LengthTool.toolName, icon: "ruler", title: "Measure length", clinicianOnly: true },
+  { id: BidirectionalTool.toolName, icon: "bidirectional", title: "Bidirectional RECIST measurement", clinicianOnly: true },
+  { id: AngleTool.toolName, icon: "angle", title: "Measure angle", clinicianOnly: true },
+  { id: EllipticalROITool.toolName, icon: "circle", title: "Elliptical ROI", clinicianOnly: true },
+  { id: RectangleROITool.toolName, icon: "rectRoi", title: "Rectangle ROI", clinicianOnly: true },
+  { id: ArrowAnnotateTool.toolName, icon: "arrowNote", title: "Arrow text annotation", clinicianOnly: true },
+  { id: ProbeTool.toolName, icon: "probe", title: "Pixel probe (HU / intensity)", clinicianOnly: true },
+  { id: EraserTool.toolName, icon: "eraser", title: "Erase annotation", clinicianOnly: true },
 ];
 
 const VOLUME_PRESETS = (CONSTANTS?.VIEWPORT_PRESETS || []).map((p) => p.name);
@@ -83,9 +109,13 @@ export function EmbeddedDicomViewer({
   onClose = null,
   onSliceChange = null,
   fullScreen = false,
+  isCompareChild = false,
+  syncGroupId = null,
+  syncedViewMode = null,
 }) {
   const uid = useId().replace(/:/g, "");
   const engineId = `onco-engine-${uid}`;
+  const ownSyncId = `onco-sync-${uid}`;
   const stackVpId = `onco-vp-stack-${uid}`;
   const axialVpId = `onco-vp-axial-${uid}`;
   const coronalVpId = `onco-vp-coronal-${uid}`;
@@ -104,6 +134,8 @@ export function EmbeddedDicomViewer({
   const vol3dRef = useRef(null);
   const engineRef = useRef(null);
   const imageIdsCacheRef = useRef(new Map());
+  const loadedVolumesRef = useRef(new Set());
+  const frameOfRefRef = useRef(null);
 
   const [cfg, setCfg] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -117,9 +149,22 @@ export function EmbeddedDicomViewer({
   const [mprTool, setMprTool] = useState(CrosshairsTool.toolName);
   const [volumePreset, setVolumePreset] = useState(() => defaultPresetForModality(study?.modality));
   const [stackState, setStackState] = useState({ loading: false, total: 0, index: 0, error: null });
+  const [saveStatus, setSaveStatus] = useState("idle");
+
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareStudies, setCompareStudies] = useState([]);
+  const [compareStudyId, setCompareStudyId] = useState("");
+  const [syncCompare, setSyncCompare] = useState(true);
 
   const hasMpr = viewMode === "mpr" || viewMode === "mpr3d";
   const has3d = viewMode === "3d" || viewMode === "mpr3d";
+  const activeSyncId = isCompareChild ? syncGroupId : compareOpen && syncCompare ? ownSyncId : null;
+
+  useEffect(() => {
+    if (syncedViewMode && syncedViewMode !== viewMode) {
+      setViewMode(syncedViewMode);
+    }
+  }, [syncedViewMode, viewMode]);
 
   // 1. Load viewer-config from Django backend
   useEffect(() => {
@@ -154,12 +199,35 @@ export function EmbeddedDicomViewer({
     if (has3d && !vol3dRef.current) return;
 
     let cancelled = false;
+    let rafSliceId = 0;
+    let pendingSliceIdx = null;
     const stackEl = stackRef.current;
+    const axialEl = axialRef.current;
+
+    const flushSliceIdx = (notify) => {
+      rafSliceId = 0;
+      if (cancelled || pendingSliceIdx == null) return;
+      const idx = pendingSliceIdx;
+      setStackState((prev) => (prev.index === idx ? prev : { ...prev, index: idx }));
+      if (notify) onSliceChange?.(idx);
+    };
 
     const onNewImage = (evt) => {
-      const idx = evt.detail?.imageIdIndex ?? 0;
-      setStackState((prev) => ({ ...prev, index: idx }));
-      onSliceChange?.(idx);
+      pendingSliceIdx = evt.detail?.imageIdIndex ?? 0;
+      if (!rafSliceId) {
+        rafSliceId = requestAnimationFrame(() => flushSliceIdx(true));
+      }
+    };
+
+    const onVolumeNewImage = () => {
+      const vp = engineRef.current?.getViewport(axialVpId);
+      const idx = vp?.getCurrentImageIdIndex?.();
+      if (idx != null) {
+        pendingSliceIdx = idx;
+        if (!rafSliceId) {
+          rafSliceId = requestAnimationFrame(() => flushSliceIdx(false));
+        }
+      }
     };
 
     (async () => {
@@ -216,7 +284,22 @@ export function EmbeddedDicomViewer({
           let tg = ToolGroupManager.getToolGroup(stackTgId);
           if (!tg) {
             tg = ToolGroupManager.createToolGroup(stackTgId);
-            for (const t of STACK_TOOLS) tg.addTool(t.id);
+            for (const t of STACK_TOOLS) {
+              if (t.id === ArrowAnnotateTool.toolName) {
+                tg.addTool(ArrowAnnotateTool.toolName, {
+                  getTextCallback: (cb) => cb(window.prompt("Annotation text:", "") || ""),
+                });
+              } else {
+                tg.addTool(t.id);
+              }
+              if (t.clinicianOnly) {
+                if (effectiveReadOnly) {
+                  tg.setToolEnabled(t.id);
+                } else {
+                  tg.setToolPassive(t.id);
+                }
+              }
+            }
             tg.setToolActive(WindowLevelTool.toolName, {
               bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
             });
@@ -238,8 +321,32 @@ export function EmbeddedDicomViewer({
             activeSlice != null && activeSlice >= 0 && activeSlice < imageIds.length ? activeSlice : 0;
           const viewport = engine.getViewport(stackVpId);
           await viewport.setStack(imageIds, initialIdx);
+          frameOfRefRef.current = viewport.getFrameOfReferenceUID?.() || null;
+
+          // Restore saved annotations for this study/series
+          try {
+            const saved = await api(
+              `/imaging/studies/${study.id}/annotations/?series_uid=${encodeURIComponent(activeSeriesUid || "")}`
+            );
+            for (const ann of saved?.annotations || []) {
+              if (ann?.annotationUID && !annotation.state.getAnnotation(ann.annotationUID)) {
+                annotation.state.addAnnotation(ann, stackEl);
+              }
+            }
+          } catch {}
+
           viewport.render();
           setStackState({ loading: false, total: imageIds.length, index: initialIdx, error: null });
+
+          // Background-prefetch remaining slices in small batches for lag-free scrolling
+          (async () => {
+            const rest = imageIds.filter((_, i) => i !== initialIdx);
+            for (let i = 0; i < rest.length && !cancelled; i += 4) {
+              await Promise.allSettled(
+                rest.slice(i, i + 4).map((id) => imageLoader.loadAndCacheImage(id))
+              );
+            }
+          })();
           return;
         }
 
@@ -256,11 +363,12 @@ export function EmbeddedDicomViewer({
 
         const safeSeries = (activeSeriesUid || "default").replace(/[^a-zA-Z0-9._-]/g, "_");
         const safeStudy = activeStudyUid.replace(/[^a-zA-Z0-9._-]/g, "_");
-        const volumeId = `cornerstoneStreamingImageVolume:${safeStudy}_${safeSeries}`;
+        const volumeId = `cornerstoneStreamingImageVolume:${uid}_${safeStudy}_${safeSeries}`;
 
         let volume = cache.getVolume(volumeId);
         if (!volume) {
           volume = await volumeLoader.createAndCacheVolume(volumeId, { imageIds });
+          loadedVolumesRef.current.add(volumeId);
         }
         if (!volume.loadStatus?.loaded) {
           await new Promise((resolve) => {
@@ -326,8 +434,19 @@ export function EmbeddedDicomViewer({
                   getReferenceLineDraggableRotatable: () => true,
                   getReferenceLineSlabThicknessControlsOn: () => false,
                 });
+              } else if (t.id === ArrowAnnotateTool.toolName) {
+                mprTg.addTool(ArrowAnnotateTool.toolName, {
+                  getTextCallback: (cb) => cb(window.prompt("Annotation text:", "") || ""),
+                });
               } else {
                 mprTg.addTool(t.id);
+              }
+              if (t.clinicianOnly) {
+                if (effectiveReadOnly) {
+                  mprTg.setToolEnabled(t.id);
+                } else {
+                  mprTg.setToolPassive(t.id);
+                }
               }
             }
             mprTg.setToolActive(CrosshairsTool.toolName, {
@@ -381,6 +500,22 @@ export function EmbeddedDicomViewer({
         await setVolumesForViewports(engine, [{ volumeId }], targetViewportIds);
         if (cancelled) return;
 
+        const axialVp = hasMpr ? engine.getViewport(axialVpId) : null;
+        frameOfRefRef.current = axialVp?.getFrameOfReferenceUID?.() || null;
+
+        if (hasMpr && axialRef.current) {
+          try {
+            const saved = await api(
+              `/imaging/studies/${study.id}/annotations/?series_uid=${encodeURIComponent(activeSeriesUid || "")}`
+            );
+            for (const ann of saved?.annotations || []) {
+              if (ann?.annotationUID && !annotation.state.getAnnotation(ann.annotationUID)) {
+                annotation.state.addAnnotation(ann, axialRef.current);
+              }
+            }
+          } catch {}
+        }
+
         engine.resize(true, false);
         for (const vpId of targetViewportIds) {
           const vp = engine.getViewport(vpId);
@@ -393,7 +528,10 @@ export function EmbeddedDicomViewer({
           vp.resetCamera();
         }
         engine.renderViewports(targetViewportIds);
-        setStackState({ loading: false, total: imageIds.length, index: 0, error: null });
+        const axialIdx = axialVp?.getCurrentImageIdIndex?.() ?? 0;
+        const axialTotal = axialVp?.getNumberOfSlices?.() || imageIds.length;
+        axialEl?.addEventListener(Enums.Events.VOLUME_NEW_IMAGE, onVolumeNewImage);
+        setStackState({ loading: false, total: axialTotal, index: axialIdx, error: null });
       } catch (e) {
         if (!cancelled) {
           setStackState({
@@ -408,7 +546,9 @@ export function EmbeddedDicomViewer({
 
     return () => {
       cancelled = true;
+      if (rafSliceId) cancelAnimationFrame(rafSliceId);
       stackEl?.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
+      axialEl?.removeEventListener(Enums.Events.VOLUME_NEW_IMAGE, onVolumeNewImage);
     };
   }, [
     dicomwebRoot,
@@ -445,23 +585,42 @@ export function EmbeddedDicomViewer({
   useEffect(() => {
     const el = stageRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
+    let rafId = 0;
     const ro = new ResizeObserver(() => {
-      try {
-        engineRef.current?.resize(true, false);
-      } catch {}
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        try {
+          engineRef.current?.resize(true, true);
+        } catch {}
+      });
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [viewMode]);
 
-  // 5. Cleanup RenderingEngine and ToolGroups on unmount
+  // 5. Cleanup RenderingEngine, ToolGroups, and viewer-scoped volumes on unmount
   useEffect(() => {
+    const vols = loadedVolumesRef.current;
     return () => {
       for (const tgId of [stackTgId, mprTgId, vol3dTgId]) {
         try { ToolGroupManager.destroyToolGroup(tgId); } catch {}
       }
       try { engineRef.current?.destroy(); } catch {}
       engineRef.current = null;
+      for (const volId of vols) {
+        try { cache.removeVolumeLoadObject(volId); } catch {}
+      }
+      vols.clear();
     };
   }, [stackTgId, mprTgId, vol3dTgId]);
 
@@ -475,6 +634,156 @@ export function EmbeddedDicomViewer({
       viewport.setImageIdIndex(clamped);
     }
   }, [activeSlice, stackState.total, stackVpId, viewMode]);
+
+  // 6b. Synchronize slice scroll, W/L, and zoom/pan across side-by-side comparison viewports
+  useEffect(() => {
+    if (!activeSyncId || stackState.loading || stackState.total === 0 || !engineRef.current) return;
+
+    const getOrCreate = (id, eventName, handler, options) =>
+      SynchronizerManager.getSynchronizer(id) ||
+      SynchronizerManager.createSynchronizer(id, eventName, handler, options);
+
+    let sliceLock = false;
+    let syncSliceRaf = 0;
+    let pendingSyncTarget = null;
+    const sliceSyncHandler = (_sync, sourceVp, targetVp) => {
+      if (sliceLock) return;
+      const sVp = getRenderingEngine(sourceVp.renderingEngineId)?.getViewport(sourceVp.viewportId);
+      const tVp = getRenderingEngine(targetVp.renderingEngineId)?.getViewport(targetVp.viewportId);
+      if (!sVp || !tVp) return;
+      const srcIdx = sVp.getCurrentImageIdIndex?.();
+      const srcTotal = sVp.getImageIds?.()?.length ?? sVp.getNumberOfSlices?.() ?? 0;
+      const tgtTotal = tVp.getImageIds?.()?.length ?? tVp.getNumberOfSlices?.() ?? 0;
+      if (srcIdx == null || srcIdx < 0 || srcTotal <= 0 || tgtTotal <= 0) return;
+      const tgtIdx =
+        srcTotal === tgtTotal
+          ? srcIdx
+          : Math.round((srcIdx / Math.max(1, srcTotal - 1)) * Math.max(0, tgtTotal - 1));
+      if (tVp.getCurrentImageIdIndex?.() === tgtIdx) return;
+      pendingSyncTarget = { tVp, tgtIdx };
+      if (!syncSliceRaf) {
+        syncSliceRaf = requestAnimationFrame(() => {
+          syncSliceRaf = 0;
+          const job = pendingSyncTarget;
+          pendingSyncTarget = null;
+          if (!job) return;
+          sliceLock = true;
+          try {
+            if (typeof job.tVp.setImageIdIndex === "function") {
+              job.tVp.setImageIdIndex(job.tgtIdx);
+            } else {
+              utilities.jumpToSlice(job.tVp.element, { imageIndex: job.tgtIdx });
+            }
+          } finally {
+            sliceLock = false;
+          }
+        });
+      }
+    };
+
+    let voiLock = false;
+    const voiSyncHandler = (_sync, _sourceVp, targetVp, modifiedEvent) => {
+      if (voiLock) return;
+      const range = modifiedEvent?.detail?.range;
+      if (
+        !range ||
+        !Number.isFinite(range.lower) ||
+        !Number.isFinite(range.upper) ||
+        range.upper <= range.lower
+      ) {
+        return;
+      }
+      const tVp = getRenderingEngine(targetVp.renderingEngineId)?.getViewport(targetVp.viewportId);
+      if (!tVp) return;
+      voiLock = true;
+      try {
+        tVp.setProperties({ voiRange: range });
+        tVp.render();
+      } finally {
+        voiLock = false;
+      }
+    };
+
+    let camLock = false;
+    const zoomPanSyncHandler = (_sync, sourceVp, targetVp) => {
+      if (camLock) return;
+      const sVp = getRenderingEngine(sourceVp.renderingEngineId)?.getViewport(sourceVp.viewportId);
+      const tVp = getRenderingEngine(targetVp.renderingEngineId)?.getViewport(targetVp.viewportId);
+      if (!sVp || !tVp || !sVp.getZoom || !tVp.setZoom) return;
+      const sZoom = sVp.getZoom();
+      const sPan = sVp.getPan();
+      const tZoom = tVp.getZoom();
+      const tPan = tVp.getPan();
+      const zoomChanged = Math.abs(sZoom - tZoom) > 1e-4;
+      const panChanged = Math.abs(sPan[0] - tPan[0]) > 0.5 || Math.abs(sPan[1] - tPan[1]) > 0.5;
+      if (!zoomChanged && !panChanged) return;
+      camLock = true;
+      try {
+        if (zoomChanged) tVp.setZoom(sZoom);
+        if (panChanged) tVp.setPan(sPan);
+        tVp.render();
+      } finally {
+        camLock = false;
+      }
+    };
+
+    const attached = [];
+    const bind = (syncId, eventName, handler, options, vpId) => {
+      try {
+        const s = getOrCreate(syncId, eventName, handler, options);
+        const vpInfo = { renderingEngineId: engineId, viewportId: vpId };
+        s.add(vpInfo);
+        attached.push({ s, vpInfo });
+      } catch {}
+    };
+
+    const sliceOpts = { auxiliaryEvents: [{ name: Enums.Events.VOLUME_NEW_IMAGE }] };
+
+    if (viewMode === "stack") {
+      bind(`${activeSyncId}-stack-slice`, Enums.Events.STACK_NEW_IMAGE, sliceSyncHandler, sliceOpts, stackVpId);
+      bind(`${activeSyncId}-voi`, Enums.Events.VOI_MODIFIED, voiSyncHandler, undefined, stackVpId);
+      bind(`${activeSyncId}-zp`, Enums.Events.CAMERA_MODIFIED, zoomPanSyncHandler, undefined, stackVpId);
+    } else if (hasMpr) {
+      for (const [plane, vpId] of [
+        ["axial", axialVpId],
+        ["coronal", coronalVpId],
+        ["sagittal", sagittalVpId],
+      ]) {
+        bind(`${activeSyncId}-${plane}-slice`, Enums.Events.STACK_NEW_IMAGE, sliceSyncHandler, sliceOpts, vpId);
+        bind(`${activeSyncId}-voi`, Enums.Events.VOI_MODIFIED, voiSyncHandler, undefined, vpId);
+        bind(`${activeSyncId}-zp`, Enums.Events.CAMERA_MODIFIED, zoomPanSyncHandler, undefined, vpId);
+      }
+    }
+
+    return () => {
+      if (syncSliceRaf) cancelAnimationFrame(syncSliceRaf);
+      for (const { s, vpInfo } of attached) {
+        try { s.remove(vpInfo); } catch {}
+      }
+    };
+  }, [
+    activeSyncId,
+    viewMode,
+    hasMpr,
+    stackState.loading,
+    stackState.total,
+    engineId,
+    stackVpId,
+    axialVpId,
+    coronalVpId,
+    sagittalVpId,
+  ]);
+
+  // 6c. Destroy comparison synchronizers when comparison or sync is turned off
+  useEffect(() => {
+    if (isCompareChild) return;
+    if (compareOpen && syncCompare) return;
+    for (const s of SynchronizerManager.getAllSynchronizers()) {
+      if (s?.id?.startsWith(`${ownSyncId}-`)) {
+        try { SynchronizerManager.destroySynchronizer(s.id); } catch {}
+      }
+    }
+  }, [isCompareChild, compareOpen, syncCompare, ownSyncId]);
 
   // 7. Switch primary mouse tool (for 2D stack or MPR)
   const selectTool = (toolName) => {
@@ -533,10 +842,67 @@ export function EmbeddedDicomViewer({
   };
 
   const goToSlice = (idx) => {
-    const viewport = engineRef.current?.getViewport(stackVpId);
-    if (!viewport || stackState.total === 0) return;
+    const engine = engineRef.current;
+    if (!engine || stackState.total === 0) return;
     const clamped = Math.max(0, Math.min(stackState.total - 1, Number(idx)));
-    viewport.setImageIdIndex(clamped);
+    if (viewMode === "stack") {
+      const viewport = engine.getViewport(stackVpId);
+      if (viewport) viewport.setImageIdIndex(clamped);
+    } else if (hasMpr) {
+      const axialVp = engine.getViewport(axialVpId);
+      if (axialVp?.element) {
+        utilities.jumpToSlice(axialVp.element, { imageIndex: clamped });
+        setStackState((prev) => ({ ...prev, index: clamped }));
+      }
+    }
+  };
+
+  const saveAnnotations = async () => {
+    if (!study?.id || effectiveReadOnly) return;
+    setSaveStatus("saving");
+    try {
+      const fuid = frameOfRefRef.current;
+      const all = annotation.state.getAllAnnotations() || [];
+      const scoped = fuid
+        ? all.filter((a) => a?.metadata?.FrameOfReferenceUID === fuid)
+        : all;
+      const payload = JSON.parse(JSON.stringify(scoped));
+      await api(`/imaging/studies/${study.id}/annotations/`, {
+        method: "PUT",
+        body: { series_uid: activeSeriesUid || "", annotations: payload },
+      });
+      setSaveStatus("saved");
+      setTimeout(() => setSaveStatus("idle"), 2000);
+    } catch {
+      setSaveStatus("error");
+      setTimeout(() => setSaveStatus("idle"), 2500);
+    }
+  };
+
+  const closeCompare = () => {
+    for (const s of SynchronizerManager.getAllSynchronizers()) {
+      if (s?.id?.startsWith(`${ownSyncId}-`)) {
+        try { SynchronizerManager.destroySynchronizer(s.id); } catch {}
+      }
+    }
+    setCompareOpen(false);
+  };
+
+  const toggleCompare = async () => {
+    if (compareOpen) {
+      closeCompare();
+      return;
+    }
+    setCompareOpen(true);
+    if (compareStudies.length === 0 && study?.patient) {
+      try {
+        const res = await api(`/imaging/studies/?patient=${study.patient}`);
+        const list = Array.isArray(res) ? res : res?.results || [];
+        setCompareStudies(list);
+        const other = list.find((s) => s.id !== study.id) || list[0];
+        if (other) setCompareStudyId(String(other.id));
+      } catch {}
+    }
   };
 
   if (!study) {
@@ -553,9 +919,10 @@ export function EmbeddedDicomViewer({
     (t) => !(effectiveReadOnly && t.clinicianOnly)
   );
   const currentSelectedTool = viewMode === "stack" ? activeTool : mprTool;
+  const compareStudy = compareStudies.find((s) => String(s.id) === String(compareStudyId)) || null;
 
-  return (
-    <section className={`dv-shell${fullScreen ? " dv-fullscreen" : ""}`} aria-label="Embedded DICOM viewer">
+  const viewerShell = (
+    <section className={`dv-shell${fullScreen && !compareOpen ? " dv-fullscreen" : ""}`} aria-label="Embedded DICOM viewer">
       <header className="dv-bar" role="toolbar" aria-label="DICOM viewer controls">
         <div className="dv-title">
           <Icon name="image" size={16} />
@@ -598,20 +965,6 @@ export function EmbeddedDicomViewer({
             <Icon name="refreshCw" size={15} />
           </button>
 
-          {viewMode === "stack" && stackState.total > 1 && (
-            <label className="dv-slice-ctrl" title={`Slice ${stackState.index + 1} of ${stackState.total}`}>
-              <span>{stackState.index + 1}/{stackState.total}</span>
-              <input
-                type="range"
-                min={0}
-                max={stackState.total - 1}
-                value={stackState.index}
-                onChange={(e) => goToSlice(e.target.value)}
-                aria-label="Slice index"
-              />
-            </label>
-          )}
-
           {has3d && (
             <select
               className="dv-preset-select"
@@ -628,21 +981,55 @@ export function EmbeddedDicomViewer({
         </div>
 
         <div className="dv-tools">
-          <div className="dv-mode-switch" role="group" aria-label="View mode">
-            {VIEW_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`dv-icon-btn${viewMode === m.id ? " active" : ""}`}
-                title={m.title}
-                aria-label={m.title}
-                onClick={() => setViewMode(m.id)}
-              >
-                <Icon name={m.icon} size={15} />
-              </button>
-            ))}
-          </div>
-          {!effectiveReadOnly && !fullScreen && study?.id && (
+          {!(isCompareChild && syncedViewMode) && (
+            <div className="dv-mode-switch" role="group" aria-label="View mode">
+              {VIEW_MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`dv-icon-btn${viewMode === m.id ? " active" : ""}`}
+                  title={m.title}
+                  aria-label={m.title}
+                  onClick={() => setViewMode(m.id)}
+                >
+                  <Icon name={m.icon} size={15} />
+                </button>
+              ))}
+            </div>
+          )}
+          {!effectiveReadOnly && !isCompareChild && viewMode !== "3d" && (
+            <button
+              type="button"
+              className={`dv-save-btn${saveStatus === "saved" ? " saved" : saveStatus === "error" ? " error" : ""}`}
+              onClick={saveAnnotations}
+              disabled={saveStatus === "saving"}
+              title="Save measurements & annotations to database"
+              aria-label="Save measurements and annotations"
+            >
+              <Icon name={saveStatus === "saved" ? "checkCircle" : "save"} size={14} />
+              <span>
+                {saveStatus === "saving"
+                  ? "Saving…"
+                  : saveStatus === "saved"
+                  ? "Saved"
+                  : saveStatus === "error"
+                  ? "Error"
+                  : "Save"}
+              </span>
+            </button>
+          )}
+          {!isCompareChild && (
+            <button
+              type="button"
+              className={`dv-icon-btn${compareOpen ? " active" : ""}`}
+              onClick={toggleCompare}
+              title={compareOpen ? "Close side-by-side comparison" : "Compare with another study"}
+              aria-label="Compare studies side-by-side"
+            >
+              <Icon name="compare" size={15} />
+            </button>
+          )}
+          {!effectiveReadOnly && !fullScreen && !compareOpen && !isCompareChild && study?.id && (
             <button
               type="button"
               className="dv-icon-btn"
@@ -664,7 +1051,7 @@ export function EmbeddedDicomViewer({
               <Icon name="eye" size={15} />
             </button>
           )}
-          {!effectiveReadOnly && (
+          {!effectiveReadOnly && !compareOpen && !isCompareChild && (
             <button
               type="button"
               className={`dv-icon-btn${showMeta ? " active" : ""}`}
@@ -757,6 +1144,18 @@ export function EmbeddedDicomViewer({
                 <div className="dv-corner dv-br">
                   <span>{effectiveReadOnly ? "READ-ONLY" : "CLINICIAN VIEW"}</span>
                 </div>
+                {stackState.total > 1 && (
+                  <div className="dv-vscroll" title={`Slice ${stackState.index + 1} / ${stackState.total}`}>
+                    <input
+                      type="range"
+                      min={0}
+                      max={stackState.total - 1}
+                      value={stackState.index}
+                      onChange={(e) => goToSlice(e.target.value)}
+                      aria-label="Slice scroller"
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -767,6 +1166,18 @@ export function EmbeddedDicomViewer({
                   <span className="dv-plane-badge" style={{ borderColor: PLANE_COLORS.axial, color: PLANE_COLORS.axial }}>
                     Axial
                   </span>
+                  {stackState.total > 1 && (
+                    <div className="dv-vscroll" title={`Slice ${stackState.index + 1} / ${stackState.total}`}>
+                      <input
+                        type="range"
+                        min={0}
+                        max={stackState.total - 1}
+                        value={stackState.index}
+                        onChange={(e) => goToSlice(e.target.value)}
+                        aria-label="Axial slice scroller"
+                      />
+                    </div>
+                  )}
                 </div>
                 <div className="dv-pane">
                   <div ref={coronalRef} className="dv-viewport" onContextMenu={(e) => e.preventDefault()} />
@@ -807,5 +1218,61 @@ export function EmbeddedDicomViewer({
         <pre className="dv-meta">{JSON.stringify(cfg, null, 2)}</pre>
       )}
     </section>
+  );
+
+  if (isCompareChild) {
+    return viewerShell;
+  }
+
+  return (
+    <div className={compareOpen ? `dv-compare-wrap${fullScreen ? " dv-compare-fullscreen" : ""}` : undefined}>
+      {viewerShell}
+      {compareOpen && (
+        <div className="dv-compare-pane">
+          <div className="dv-compare-bar">
+            <span>Compare</span>
+            <select
+              value={compareStudyId}
+              onChange={(e) => setCompareStudyId(e.target.value)}
+              aria-label="Select study for comparison"
+            >
+              {compareStudies.length === 0 && <option value="">Loading studies…</option>}
+              {compareStudies.map((s) => (
+                <option key={s.id} value={String(s.id)}>
+                  {MODALITY[s.modality] || s.modality} · {s.body_part || "Imaging"} ({s.study_date})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className={`dv-icon-btn${syncCompare ? " active" : ""}`}
+              onClick={() => setSyncCompare((v) => !v)}
+              title={syncCompare ? "Synchronized (scroll, W/L, zoom & pan) — click to unlink" : "Independent — click to synchronize"}
+              aria-label="Toggle synchronized comparison"
+            >
+              <Icon name="link" size={15} />
+            </button>
+            <button
+              type="button"
+              className="dv-icon-btn ghost"
+              onClick={closeCompare}
+              title="Close comparison"
+              aria-label="Close comparison"
+            >
+              <Icon name="x" size={15} />
+            </button>
+          </div>
+          <EmbeddedDicomViewer
+            key={compareStudy?.id || "empty-compare"}
+            study={compareStudy}
+            readOnly={effectiveReadOnly}
+            fullScreen={fullScreen}
+            isCompareChild
+            syncGroupId={syncCompare ? ownSyncId : null}
+            syncedViewMode={syncCompare ? viewMode : null}
+          />
+        </div>
+      )}
+    </div>
   );
 }

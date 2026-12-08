@@ -13,6 +13,13 @@ import {
   PlanarRotateTool,
   StackScrollTool,
   LengthTool,
+  BidirectionalTool,
+  AngleTool,
+  EllipticalROITool,
+  RectangleROITool,
+  ArrowAnnotateTool,
+  ProbeTool,
+  EraserTool,
   CrosshairsTool,
   TrackballRotateTool,
 } from "@cornerstonejs/tools";
@@ -47,6 +54,13 @@ export function ensureCornerstoneInit() {
       addTool(PlanarRotateTool);
       addTool(StackScrollTool);
       addTool(LengthTool);
+      addTool(BidirectionalTool);
+      addTool(AngleTool);
+      addTool(EllipticalROITool);
+      addTool(RectangleROITool);
+      addTool(ArrowAnnotateTool);
+      addTool(ProbeTool);
+      addTool(EraserTool);
       addTool(CrosshairsTool);
       addTool(TrackballRotateTool);
     })();

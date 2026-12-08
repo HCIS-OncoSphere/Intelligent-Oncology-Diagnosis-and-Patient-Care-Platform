@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 from accounts.permissions import IsStaffRole
 
 from patients.models import Patient
-from .models import ImagingSeries, ImagingStudy
+from .models import ImagingSeries, ImagingStudy, StudyAnnotation
 from .sync import sync_studies
 
 
@@ -62,10 +62,13 @@ class StudySerializer(serializers.ModelSerializer):
 class StudyViewSet(viewsets.ModelViewSet):
     """Staff register and edit studies; patients can read their own."""
     serializer_class = StudySerializer
-    http_method_names = ["get", "post", "patch", "head", "options"]
+    http_method_names = ["get", "post", "put", "patch", "head", "options"]
 
     def get_permissions(self):
-        return super().get_permissions() if self.action in ("list", "retrieve", "viewer_config") else [IsStaffRole()]
+        read_actions = ("list", "retrieve", "viewer_config")
+        if self.action in read_actions or (self.action == "annotations" and self.request.method == "GET"):
+            return super().get_permissions()
+        return [IsStaffRole()]
 
     def get_queryset(self):
         qs = ImagingStudy.objects.select_related("patient__user").prefetch_related("series").order_by("-study_date", "-id")
@@ -109,6 +112,34 @@ class StudyViewSet(viewsets.ModelViewSet):
             "series_uids": [s.orthanc_series_uid for s in st.series.all()],
             "dicomweb_root": "/api/imaging/dicom-web",
             "read_only": request.user.role == "patient",
+        })
+
+    @action(detail=True, methods=["get", "put", "post"], url_path="annotations")
+    def annotations(self, request, pk=None):
+        """Get or save Cornerstone3D measurements and annotations for a study/series."""
+        st = self.get_object()
+        if request.method == "GET":
+            series_uid = (request.query_params.get("series_uid") or "").strip()
+            obj = StudyAnnotation.objects.filter(study=st, series_uid=series_uid).first()
+            return Response({
+                "series_uid": series_uid,
+                "annotations": obj.data if obj else [],
+                "updated_at": obj.updated_at if obj else None,
+            })
+
+        series_uid = (request.data.get("series_uid") or "").strip()
+        items = request.data.get("annotations")
+        if not isinstance(items, list):
+            return Response({"annotations": ["Must be a list of annotation objects."]}, status=400)
+        obj, _ = StudyAnnotation.objects.update_or_create(
+            study=st,
+            series_uid=series_uid,
+            defaults={"data": items, "created_by": request.user},
+        )
+        return Response({
+            "series_uid": obj.series_uid,
+            "annotations": obj.data,
+            "updated_at": obj.updated_at,
         })
 
 

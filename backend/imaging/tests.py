@@ -124,3 +124,18 @@ class ImagingTests(BaseCase):
         self.assertEqual(self.c.post(url, {"mrn": self.pt2.mrn}).status_code, 404)
         api.post.return_value.json.return_value[0]["PatientMainDicomTags"]["PatientID"] = self.pt2.mrn
         self.assertEqual(self.c.post(url, {"mrn": self.pt2.mrn}).status_code, 409)
+
+    def test_study_annotations_roundtrip_and_permissions(self):
+        self.as_doctor()
+        sid = self.c.post("/api/imaging/studies/", self.body(), format="json").data["id"]
+        ann_url = f"/api/imaging/studies/{sid}/annotations/"
+        sample = [{"annotationUID": "ann-1", "metadata": {"toolName": "Length"}, "data": {"length": 12.4}}]
+        put_res = self.c.put(ann_url, {"series_uid": "1.2.840.1.1", "annotations": sample}, format="json")
+        self.assertEqual(put_res.status_code, 200)
+        self.assertEqual(len(put_res.data["annotations"]), 1)
+
+        self.as_p1()
+        get_res = self.c.get(f"{ann_url}?series_uid=1.2.840.1.1")
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.data["annotations"][0]["annotationUID"], "ann-1")
+        self.assertEqual(self.c.put(ann_url, {"series_uid": "1.2.840.1.1", "annotations": []}, format="json").status_code, 403)

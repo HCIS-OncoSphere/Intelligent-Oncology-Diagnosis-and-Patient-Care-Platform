@@ -21,3 +21,15 @@ class ImagingSeries(models.Model):
     orthanc_series_uid = models.CharField(max_length=128, unique=True)
     modality = models.CharField(max_length=2, choices=MODALITIES)
     num_instances = models.PositiveIntegerField(default=0)
+
+
+class StudyAnnotation(models.Model):
+    """Saved Cornerstone3D measurements and annotations for a study/series."""
+    study = models.ForeignKey(ImagingStudy, on_delete=models.CASCADE, related_name="annotations")
+    series_uid = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    data = models.JSONField(default=list)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        unique_together = [("study", "series_uid")]
