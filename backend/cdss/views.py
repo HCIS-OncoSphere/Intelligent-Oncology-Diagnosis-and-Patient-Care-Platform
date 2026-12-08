@@ -10,7 +10,7 @@ from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from accounts.permissions import IsAdminRole, IsStaffRole
+from accounts.permissions import IsAdminRole, IsPatientRole, IsStaffRole
 from imaging.models import ImagingStudy
 from records.models import MedicalRecord
 
@@ -156,6 +156,50 @@ class ReportSerializer(serializers.ModelSerializer):
             AIFinding.objects.create(report=rep, **f)
         return rep
 
+class PatientFindingSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AIFinding
+        fields = [
+            "id",
+            "label",
+            "confidence",
+            "slice_index",
+            "instance_number",
+            "approx_diameter_mm",
+            "location_json",
+            "review_status",
+            "edited_text",
+        ]
+        read_only_fields = fields
+
+
+class PatientReportSerializer(serializers.ModelSerializer):
+    findings = PatientFindingSerializer(many=True, read_only=True)
+    study_description = serializers.SerializerMethodField()
+    study_modality = serializers.CharField(source="study.modality", read_only=True)
+    study_body_part = serializers.CharField(source="study.body_part", read_only=True)
+
+    class Meta:
+        model = AIReport
+        fields = [
+            "id",
+            "study",
+            "study_description",
+            "study_modality",
+            "study_body_part",
+            "status",
+            "summary",
+            "created_at",
+            "reviewed_at",
+            "findings",
+        ]
+        read_only_fields = fields
+
+    def get_study_description(self, obj):
+        if obj.study.description:
+            return obj.study.description
+        parts = [obj.study.modality, obj.study.body_part]
+        return " · ".join(p for p in parts if p) or f"Study #{obj.study_id}"
 
 class AnalyzeIn(serializers.Serializer):
     study = serializers.PrimaryKeyRelatedField(queryset=ImagingStudy.objects.all())
@@ -419,3 +463,25 @@ class ReportViewSet(viewsets.ModelViewSet):
         resp["X-CDSS-Dicom-Source"] = "study"
         resp["Cache-Control"] = "private, max-age=60"
         return resp
+
+class MyReportViewSet(viewsets.ReadOnlyModelViewSet):
+    """Patients can view only their own completed, clinician-reviewed reports."""
+
+    serializer_class = PatientReportSerializer
+    permission_classes = [IsPatientRole]
+    http_method_names = ["get", "head", "options"]
+
+    def get_queryset(self):
+        return (
+            AIReport.objects.filter(
+                study__patient__user=self.request.user,
+                status__in=[
+                    AIReport.Status.ACCEPTED,
+                    AIReport.Status.EDITED,
+                ],
+                job_status=AIReport.JobStatus.COMPLETED,
+            )
+            .select_related("study", "study__patient", "model")
+            .prefetch_related("findings")
+            .order_by("-reviewed_at", "-id")
+        )

@@ -40,3 +40,12 @@ class IsStaffRole(BasePermission):
 
     def has_object_permission(self, request, view, obj):
         return self.has_permission(request, view)
+
+
+class IsPatientRole(BasePermission):
+    """Signed-in patients only (the "My ..." pages). Rows are still limited to the patient's own data in the view."""
+    def has_permission(self, request, view):
+        return _role(request) == "patient"
+
+    def has_object_permission(self, request, view, obj):
+        return self.has_permission(request, view)

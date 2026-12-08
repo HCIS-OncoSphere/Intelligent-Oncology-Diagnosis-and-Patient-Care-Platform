@@ -260,7 +260,7 @@ export function EmbeddedDicomViewer({
           {effectiveReadOnly && <span className="dv-ro-pill">Read-only</span>}
         </div>
         <div className="dv-tools">
-          {!fullScreen && study?.id && (
+          {!effectiveReadOnly && !fullScreen && study?.id && (
             <button
               type="button"
               className="sm"
@@ -279,14 +279,16 @@ export function EmbeddedDicomViewer({
               {showOverlays ? "Hide AI boxes" : "Show AI boxes"} ({overlays.length})
             </button>
           )}
-          <button
-            type="button"
-            className="sm"
-            onClick={() => setShowMeta((v) => !v)}
-            aria-expanded={showMeta}
-          >
-            {showMeta ? "Hide DICOM config" : "DICOM config"}
-          </button>
+           {!effectiveReadOnly && (
+            <button
+              type="button"
+              className="sm"
+              onClick={() => setShowMeta((v) => !v)}
+              aria-expanded={showMeta}
+            >
+              {showMeta ? "Hide DICOM config" : "DICOM config"}
+            </button>
+          )}
           {onClose && (
             <button type="button" className="sm ghost" onClick={onClose} aria-label="Close viewer">
               <Icon name="x" size={16} />
@@ -410,7 +412,7 @@ export function EmbeddedDicomViewer({
         )}
       </div>
 
-      {showMeta && cfg && (
+      {!effectiveReadOnly && showMeta && cfg && (
         <pre className="dv-meta">{JSON.stringify(cfg, null, 2)}</pre>
       )}
     </section>

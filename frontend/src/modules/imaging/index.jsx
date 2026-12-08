@@ -111,4 +111,4 @@ function Imaging({ me }) {
   );
 }
 
-export default { id: "imaging", label: "Imaging", order: 50, roles: ["patient", "clinical", "admin"], Component: Imaging };
+export default { id: "imaging", label: "Imaging", order: 50, roles: ["clinical", "admin"], Component: Imaging };
