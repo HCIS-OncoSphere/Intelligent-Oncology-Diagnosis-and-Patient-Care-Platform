@@ -1,15 +1,27 @@
 // Reusable embedded Cornerstone3D DICOM viewer container.
-// Fetches /imaging/studies/<id>/viewer-config/ and renders an interactive StackViewport
-// with Window/Level, Zoom, Pan, Rotate (free + 90°), Stack Scroll, Length measurement, and Reset.
+// Fetches /imaging/studies/<id>/viewer-config/ and supports:
+// - 2D StackViewport (Window/Level, Zoom, Pan, Rotate, Stack Scroll, Length, AI Overlays)
+// - 3-Plane MPR (Axial, Coronal, Sagittal ORTHOGRAPHIC viewports with synchronized Crosshairs)
+// - 3D Volume Rendering (VOLUME_3D viewport with TrackballRotate & modality presets)
+// - MPR + 3D Quad View (2x2 layout combining all 3 MPR planes and 3D Volume)
 import { useEffect, useId, useRef, useState } from "react";
-import { Enums, RenderingEngine } from "@cornerstonejs/core";
 import {
+  CONSTANTS,
+  Enums,
+  RenderingEngine,
+  cache,
+  setVolumesForViewports,
+  volumeLoader,
+} from "@cornerstonejs/core";
+import {
+  CrosshairsTool,
   Enums as ToolsEnums,
   LengthTool,
   PanTool,
   PlanarRotateTool,
   StackScrollTool,
   ToolGroupManager,
+  TrackballRotateTool,
   WindowLevelTool,
   ZoomTool,
 } from "@cornerstonejs/tools";
@@ -20,14 +32,48 @@ import { Msg, errorText } from "./ui.jsx";
 
 const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
 
-const TOOLS = [
-  { id: WindowLevelTool.toolName, label: "W/L", title: "Window / Level (brightness & contrast)" },
-  { id: ZoomTool.toolName, label: "Zoom", title: "Zoom in / out" },
-  { id: PanTool.toolName, label: "Pan", title: "Pan image" },
-  { id: PlanarRotateTool.toolName, label: "Rotate", title: "Free rotate" },
-  { id: StackScrollTool.toolName, label: "Scroll", title: "Scroll slices" },
-  { id: LengthTool.toolName, label: "Length", title: "Measure distance", clinicianOnly: true },
+const VIEW_MODES = [
+  { id: "stack", icon: "square", title: "2D Stack — Single slice view" },
+  { id: "mpr", icon: "columns", title: "MPR (3-Plane) — Axial, Coronal & Sagittal" },
+  { id: "mpr3d", icon: "grid", title: "MPR + 3D — 3-Plane MPR with 3D Volume" },
+  { id: "3d", icon: "box", title: "3D Volume — Interactive 3D rendering" },
 ];
+
+const STACK_TOOLS = [
+  { id: WindowLevelTool.toolName, icon: "contrast", title: "Window / Level (brightness & contrast)" },
+  { id: ZoomTool.toolName, icon: "zoomIn", title: "Zoom in / out" },
+  { id: PanTool.toolName, icon: "move", title: "Pan image" },
+  { id: PlanarRotateTool.toolName, icon: "rotateCw", title: "Free rotate" },
+  { id: StackScrollTool.toolName, icon: "layers", title: "Scroll slices" },
+  { id: LengthTool.toolName, icon: "ruler", title: "Measure distance", clinicianOnly: true },
+];
+
+const MPR_TOOLS = [
+  { id: CrosshairsTool.toolName, icon: "crosshair", title: "Synchronized 3-plane crosshairs" },
+  { id: WindowLevelTool.toolName, icon: "contrast", title: "Window / Level (brightness & contrast)" },
+  { id: ZoomTool.toolName, icon: "zoomIn", title: "Zoom in / out" },
+  { id: PanTool.toolName, icon: "move", title: "Pan image" },
+  { id: StackScrollTool.toolName, icon: "layers", title: "Scroll slices" },
+  { id: LengthTool.toolName, icon: "ruler", title: "Measure distance", clinicianOnly: true },
+];
+
+const VOLUME_PRESETS = (CONSTANTS?.VIEWPORT_PRESETS || []).map((p) => p.name);
+const DEFAULT_PRESET_LIST = VOLUME_PRESETS.length
+  ? VOLUME_PRESETS
+  : ["CT-Bone", "CT-Soft-Tissue", "CT-Lung", "CT-Chest-Contrast-Enhanced", "CT-MIP", "CT-AAA", "MR-Default", "MR-Angio", "MR-MIP"];
+
+const PLANE_COLORS = {
+  axial: "#38bdf8",
+  coronal: "#4ade80",
+  sagittal: "#fb923c",
+};
+
+function defaultPresetForModality(modality) {
+  if (modality === "MR") {
+    return DEFAULT_PRESET_LIST.includes("MR-Default") ? "MR-Default" : DEFAULT_PRESET_LIST[0];
+  }
+  return DEFAULT_PRESET_LIST.includes("CT-Bone") ? "CT-Bone" : DEFAULT_PRESET_LIST[0];
+}
 
 export function EmbeddedDicomViewer({
   study,
@@ -40,11 +86,24 @@ export function EmbeddedDicomViewer({
 }) {
   const uid = useId().replace(/:/g, "");
   const engineId = `onco-engine-${uid}`;
-  const viewportId = `onco-vp-${uid}`;
-  const toolGroupId = `onco-tg-${uid}`;
+  const stackVpId = `onco-vp-stack-${uid}`;
+  const axialVpId = `onco-vp-axial-${uid}`;
+  const coronalVpId = `onco-vp-coronal-${uid}`;
+  const sagittalVpId = `onco-vp-sagittal-${uid}`;
+  const vol3dVpId = `onco-vp-3d-${uid}`;
 
-  const viewportRef = useRef(null);
+  const stackTgId = `onco-tg-stack-${uid}`;
+  const mprTgId = `onco-tg-mpr-${uid}`;
+  const vol3dTgId = `onco-tg-3d-${uid}`;
+
+  const stageRef = useRef(null);
+  const stackRef = useRef(null);
+  const axialRef = useRef(null);
+  const coronalRef = useRef(null);
+  const sagittalRef = useRef(null);
+  const vol3dRef = useRef(null);
   const engineRef = useRef(null);
+  const imageIdsCacheRef = useRef(new Map());
 
   const [cfg, setCfg] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -53,8 +112,14 @@ export function EmbeddedDicomViewer({
   const [showOverlays, setShowOverlays] = useState(true);
   const [showMeta, setShowMeta] = useState(false);
 
+  const [viewMode, setViewMode] = useState("stack");
   const [activeTool, setActiveTool] = useState(WindowLevelTool.toolName);
+  const [mprTool, setMprTool] = useState(CrosshairsTool.toolName);
+  const [volumePreset, setVolumePreset] = useState(() => defaultPresetForModality(study?.modality));
   const [stackState, setStackState] = useState({ loading: false, total: 0, index: 0, error: null });
+
+  const hasMpr = viewMode === "mpr" || viewMode === "mpr3d";
+  const has3d = viewMode === "3d" || viewMode === "mpr3d";
 
   // 1. Load viewer-config from Django backend
   useEffect(() => {
@@ -67,12 +132,13 @@ export function EmbeddedDicomViewer({
     setLoading(true);
     setErr(null);
     setSelectedSeries(0);
+    setVolumePreset(defaultPresetForModality(study?.modality));
     api(`/imaging/studies/${study.id}/viewer-config/`)
       .then((res) => { if (active) setCfg(res); })
       .catch((e) => { if (active) { setCfg(null); setErr({ ok: false, text: errorText(e) }); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [study?.id]);
+  }, [study?.id, study?.modality]);
 
   const effectiveReadOnly = readOnly || cfg?.read_only;
   const seriesList = study?.series || [];
@@ -80,12 +146,16 @@ export function EmbeddedDicomViewer({
   const activeStudyUid = cfg?.study_uid || study?.orthanc_study_uid || null;
   const dicomwebRoot = cfg?.dicomweb_root || null;
 
-  // 2. Initialize Cornerstone3D & load stack when study/series/config changes
+  // 2. Initialize Cornerstone3D & load Stack / MPR / 3D Volume when study/series/viewMode changes
   useEffect(() => {
-    const element = viewportRef.current;
-    if (!element || !dicomwebRoot || !activeStudyUid || loading || err) return;
+    if (!dicomwebRoot || !activeStudyUid || loading || err) return;
+    if (viewMode === "stack" && !stackRef.current) return;
+    if (hasMpr && (!axialRef.current || !coronalRef.current || !sagittalRef.current)) return;
+    if (has3d && !vol3dRef.current) return;
 
     let cancelled = false;
+    const stackEl = stackRef.current;
+
     const onNewImage = (evt) => {
       const idx = evt.detail?.imageIdIndex ?? 0;
       setStackState((prev) => ({ ...prev, index: idx }));
@@ -103,38 +173,27 @@ export function EmbeddedDicomViewer({
           engine = new RenderingEngine(engineId);
           engineRef.current = engine;
         }
-        engine.enableElement({
-          viewportId,
-          type: Enums.ViewportType.STACK,
-          element,
-        });
 
-        let tg = ToolGroupManager.getToolGroup(toolGroupId);
-        if (!tg) {
-          tg = ToolGroupManager.createToolGroup(toolGroupId);
-          for (const t of TOOLS) tg.addTool(t.id);
-          tg.addViewport(viewportId, engineId);
-          tg.setToolActive(WindowLevelTool.toolName, {
-            bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
-          });
-          tg.setToolActive(PanTool.toolName, {
-            bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
-          });
-          tg.setToolActive(ZoomTool.toolName, {
-            bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
-          });
-          tg.setToolActive(StackScrollTool.toolName, {
-            bindings: [{ mouseButton: ToolsEnums.MouseBindings.Wheel }],
-          });
+        // Disable previously enabled viewports cleanly when switching layouts
+        for (const id of [stackVpId, axialVpId, coronalVpId, sagittalVpId, vol3dVpId]) {
+          try {
+            if (engine.getViewport(id)) engine.disableElement(id);
+          } catch {}
         }
 
-        element.addEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
-
-        const imageIds = await fetchSeriesImageIds({
-          dicomwebRoot,
-          studyUid: activeStudyUid,
-          seriesUid: activeSeriesUid,
-        });
+        // Fetch or reuse cached imageIds
+        const cacheKey = `${activeStudyUid}::${activeSeriesUid || "default"}`;
+        let imageIds = imageIdsCacheRef.current.get(cacheKey);
+        if (!imageIds) {
+          imageIds = await fetchSeriesImageIds({
+            dicomwebRoot,
+            studyUid: activeStudyUid,
+            seriesUid: activeSeriesUid,
+          });
+          if (imageIds.length > 0) {
+            imageIdsCacheRef.current.set(cacheKey, imageIds);
+          }
+        }
         if (cancelled) return;
 
         if (imageIds.length === 0) {
@@ -147,12 +206,194 @@ export function EmbeddedDicomViewer({
           return;
         }
 
-        const initialIdx =
-          activeSlice != null && activeSlice >= 0 && activeSlice < imageIds.length ? activeSlice : 0;
-        const viewport = engine.getViewport(viewportId);
-        await viewport.setStack(imageIds, initialIdx);
-        viewport.render();
-        setStackState({ loading: false, total: imageIds.length, index: initialIdx, error: null });
+        if (viewMode === "stack") {
+          engine.enableElement({
+            viewportId: stackVpId,
+            type: Enums.ViewportType.STACK,
+            element: stackEl,
+          });
+
+          let tg = ToolGroupManager.getToolGroup(stackTgId);
+          if (!tg) {
+            tg = ToolGroupManager.createToolGroup(stackTgId);
+            for (const t of STACK_TOOLS) tg.addTool(t.id);
+            tg.setToolActive(WindowLevelTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
+            });
+            tg.setToolActive(PanTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
+            });
+            tg.setToolActive(ZoomTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
+            });
+            tg.setToolActive(StackScrollTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Wheel }],
+            });
+          }
+          tg.addViewport(stackVpId, engineId);
+
+          stackEl.addEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
+
+          const initialIdx =
+            activeSlice != null && activeSlice >= 0 && activeSlice < imageIds.length ? activeSlice : 0;
+          const viewport = engine.getViewport(stackVpId);
+          await viewport.setStack(imageIds, initialIdx);
+          viewport.render();
+          setStackState({ loading: false, total: imageIds.length, index: initialIdx, error: null });
+          return;
+        }
+
+        // Volume modes: MPR (3-plane), 3D Volume, or MPR + 3D
+        if (imageIds.length < 2) {
+          setStackState({
+            loading: false,
+            total: imageIds.length,
+            index: 0,
+            error: "MPR and 3D Volume require a multi-slice series (at least 2 slices).",
+          });
+          return;
+        }
+
+        const safeSeries = (activeSeriesUid || "default").replace(/[^a-zA-Z0-9._-]/g, "_");
+        const safeStudy = activeStudyUid.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const volumeId = `cornerstoneStreamingImageVolume:${safeStudy}_${safeSeries}`;
+
+        let volume = cache.getVolume(volumeId);
+        if (!volume) {
+          volume = await volumeLoader.createAndCacheVolume(volumeId, { imageIds });
+        }
+        if (!volume.loadStatus?.loaded) {
+          await new Promise((resolve) => {
+            if (volume.loadStatus?.loading) {
+              const iv = setInterval(() => {
+                if (volume.loadStatus?.loaded || cancelled) {
+                  clearInterval(iv);
+                  resolve();
+                }
+              }, 80);
+              return;
+            }
+            volume.load((status) => {
+              if (
+                cancelled ||
+                status?.success ||
+                volume.loadStatus?.loaded ||
+                (status?.totalNumFrames && status?.framesProcessed >= status.totalNumFrames)
+              ) {
+                resolve();
+              }
+            });
+          });
+        }
+        if (cancelled) return;
+
+        const targetViewportIds = [];
+
+        if (hasMpr) {
+          engine.enableElement({
+            viewportId: axialVpId,
+            type: Enums.ViewportType.ORTHOGRAPHIC,
+            element: axialRef.current,
+            defaultOptions: { orientation: Enums.OrientationAxis.AXIAL },
+          });
+          engine.enableElement({
+            viewportId: coronalVpId,
+            type: Enums.ViewportType.ORTHOGRAPHIC,
+            element: coronalRef.current,
+            defaultOptions: { orientation: Enums.OrientationAxis.CORONAL },
+          });
+          engine.enableElement({
+            viewportId: sagittalVpId,
+            type: Enums.ViewportType.ORTHOGRAPHIC,
+            element: sagittalRef.current,
+            defaultOptions: { orientation: Enums.OrientationAxis.SAGITTAL },
+          });
+          targetViewportIds.push(axialVpId, coronalVpId, sagittalVpId);
+
+          let mprTg = ToolGroupManager.getToolGroup(mprTgId);
+          if (!mprTg) {
+            mprTg = ToolGroupManager.createToolGroup(mprTgId);
+            for (const t of MPR_TOOLS) {
+              if (t.id === CrosshairsTool.toolName) {
+                mprTg.addTool(CrosshairsTool.toolName, {
+                  getReferenceLineColor: (vpId) => {
+                    if (vpId === axialVpId) return PLANE_COLORS.axial;
+                    if (vpId === coronalVpId) return PLANE_COLORS.coronal;
+                    if (vpId === sagittalVpId) return PLANE_COLORS.sagittal;
+                    return "#c4b5fd";
+                  },
+                  getReferenceLineControllable: () => true,
+                  getReferenceLineDraggableRotatable: () => true,
+                  getReferenceLineSlabThicknessControlsOn: () => false,
+                });
+              } else {
+                mprTg.addTool(t.id);
+              }
+            }
+            mprTg.setToolActive(CrosshairsTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
+            });
+            mprTg.setToolActive(PanTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
+            });
+            mprTg.setToolActive(ZoomTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
+            });
+            mprTg.setToolActive(StackScrollTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Wheel }],
+            });
+          }
+          mprTg.addViewport(axialVpId, engineId);
+          mprTg.addViewport(coronalVpId, engineId);
+          mprTg.addViewport(sagittalVpId, engineId);
+        }
+
+        if (has3d) {
+          engine.enableElement({
+            viewportId: vol3dVpId,
+            type: Enums.ViewportType.VOLUME_3D,
+            element: vol3dRef.current,
+            defaultOptions: {
+              background: [0.04, 0.03, 0.07],
+            },
+          });
+          targetViewportIds.push(vol3dVpId);
+
+          let tg3d = ToolGroupManager.getToolGroup(vol3dTgId);
+          if (!tg3d) {
+            tg3d = ToolGroupManager.createToolGroup(vol3dTgId);
+            tg3d.addTool(TrackballRotateTool.toolName);
+            tg3d.addTool(PanTool.toolName);
+            tg3d.addTool(ZoomTool.toolName);
+            tg3d.setToolActive(TrackballRotateTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
+            });
+            tg3d.setToolActive(PanTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
+            });
+            tg3d.setToolActive(ZoomTool.toolName, {
+              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
+            });
+          }
+          tg3d.addViewport(vol3dVpId, engineId);
+        }
+
+        await setVolumesForViewports(engine, [{ volumeId }], targetViewportIds);
+        if (cancelled) return;
+
+        engine.resize(true, false);
+        for (const vpId of targetViewportIds) {
+          const vp = engine.getViewport(vpId);
+          if (!vp) continue;
+          if (vpId === vol3dVpId) {
+            try {
+              vp.setProperties({ preset: volumePreset });
+            } catch {}
+          }
+          vp.resetCamera();
+        }
+        engine.renderViewports(targetViewportIds);
+        setStackState({ loading: false, total: imageIds.length, index: 0, error: null });
       } catch (e) {
         if (!cancelled) {
           setStackState({
@@ -167,35 +408,82 @@ export function EmbeddedDicomViewer({
 
     return () => {
       cancelled = true;
-      element.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
+      stackEl?.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
     };
-  }, [dicomwebRoot, activeStudyUid, activeSeriesUid, loading, err, engineId, viewportId, toolGroupId]);
+  }, [
+    dicomwebRoot,
+    activeStudyUid,
+    activeSeriesUid,
+    loading,
+    err,
+    viewMode,
+    hasMpr,
+    has3d,
+    engineId,
+    stackVpId,
+    axialVpId,
+    coronalVpId,
+    sagittalVpId,
+    vol3dVpId,
+    stackTgId,
+    mprTgId,
+    vol3dTgId,
+  ]);
 
-  // 3. Cleanup RenderingEngine and ToolGroup on unmount
+  // 3. Apply 3D preset changes without reloading the volume
+  useEffect(() => {
+    if (!has3d || !engineRef.current) return;
+    const vp3d = engineRef.current.getViewport(vol3dVpId);
+    if (!vp3d) return;
+    try {
+      vp3d.setProperties({ preset: volumePreset });
+      vp3d.render();
+    } catch {}
+  }, [volumePreset, has3d, vol3dVpId]);
+
+  // 4. Keep Cornerstone viewports sized to container
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      try {
+        engineRef.current?.resize(true, false);
+      } catch {}
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [viewMode]);
+
+  // 5. Cleanup RenderingEngine and ToolGroups on unmount
   useEffect(() => {
     return () => {
-      try { ToolGroupManager.destroyToolGroup(toolGroupId); } catch {}
+      for (const tgId of [stackTgId, mprTgId, vol3dTgId]) {
+        try { ToolGroupManager.destroyToolGroup(tgId); } catch {}
+      }
       try { engineRef.current?.destroy(); } catch {}
       engineRef.current = null;
     };
-  }, [toolGroupId]);
+  }, [stackTgId, mprTgId, vol3dTgId]);
 
-  // 4. Sync external activeSlice prop (e.g. clicking an AI finding)
+  // 6. Sync external activeSlice prop in 2D Stack mode
   useEffect(() => {
-    if (activeSlice == null || stackState.total === 0) return;
-    const viewport = engineRef.current?.getViewport(viewportId);
+    if (viewMode !== "stack" || activeSlice == null || stackState.total === 0) return;
+    const viewport = engineRef.current?.getViewport(stackVpId);
     if (!viewport) return;
     const clamped = Math.max(0, Math.min(stackState.total - 1, activeSlice));
     if (viewport.getCurrentImageIdIndex() !== clamped) {
       viewport.setImageIdIndex(clamped);
     }
-  }, [activeSlice, stackState.total, viewportId]);
+  }, [activeSlice, stackState.total, stackVpId, viewMode]);
 
-  // 5. Switch primary mouse tool
+  // 7. Switch primary mouse tool (for 2D stack or MPR)
   const selectTool = (toolName) => {
-    const tg = ToolGroupManager.getToolGroup(toolGroupId);
+    const isStack = viewMode === "stack";
+    const tgId = isStack ? stackTgId : mprTgId;
+    const toolsList = isStack ? STACK_TOOLS : MPR_TOOLS;
+    const tg = ToolGroupManager.getToolGroup(tgId);
     if (tg) {
-      for (const t of TOOLS) {
+      for (const t of toolsList) {
         if (t.id !== StackScrollTool.toolName) {
           tg.setToolPassive(t.id);
         }
@@ -214,11 +502,15 @@ export function EmbeddedDicomViewer({
         });
       }
     }
-    setActiveTool(toolName);
+    if (isStack) {
+      setActiveTool(toolName);
+    } else {
+      setMprTool(toolName);
+    }
   };
 
   const rotate90 = () => {
-    const viewport = engineRef.current?.getViewport(viewportId);
+    const viewport = engineRef.current?.getViewport(stackVpId);
     if (!viewport) return;
     const { rotation = 0 } = viewport.getProperties();
     viewport.setProperties({ rotation: (rotation + 90) % 360 });
@@ -226,15 +518,22 @@ export function EmbeddedDicomViewer({
   };
 
   const resetView = () => {
-    const viewport = engineRef.current?.getViewport(viewportId);
-    if (!viewport) return;
-    viewport.resetCamera();
-    viewport.resetProperties();
-    viewport.render();
+    const engine = engineRef.current;
+    if (!engine) return;
+    for (const vp of engine.getViewports()) {
+      vp.resetCamera();
+      vp.resetProperties();
+      if (vp.id === vol3dVpId) {
+        try {
+          vp.setProperties({ preset: volumePreset });
+        } catch {}
+      }
+      vp.render();
+    }
   };
 
   const goToSlice = (idx) => {
-    const viewport = engineRef.current?.getViewport(viewportId);
+    const viewport = engineRef.current?.getViewport(stackVpId);
     if (!viewport || stackState.total === 0) return;
     const clamped = Math.max(0, Math.min(stackState.total - 1, Number(idx)));
     viewport.setImageIdIndex(clamped);
@@ -250,87 +549,146 @@ export function EmbeddedDicomViewer({
     );
   }
 
+  const activeToolbarTools = (viewMode === "stack" ? STACK_TOOLS : hasMpr ? MPR_TOOLS : []).filter(
+    (t) => !(effectiveReadOnly && t.clinicianOnly)
+  );
+  const currentSelectedTool = viewMode === "stack" ? activeTool : mprTool;
+
   return (
     <section className={`dv-shell${fullScreen ? " dv-fullscreen" : ""}`} aria-label="Embedded DICOM viewer">
-      <header className="dv-bar">
+      <header className="dv-bar" role="toolbar" aria-label="DICOM viewer controls">
         <div className="dv-title">
-          <Icon name="image" size={18} />
-          <strong>{MODALITY[study.modality] || study.modality} · {study.body_part || "Imaging study"}</strong>
-          <small>{study.study_date}{study.description ? ` · ${study.description}` : ""}</small>
-          {effectiveReadOnly && <span className="dv-ro-pill">Read-only</span>}
+          <Icon name="image" size={16} />
+          <strong>{MODALITY[study.modality] || study.modality} · {study.body_part || "Imaging"}</strong>
+          <small>{study.study_date}</small>
+          {effectiveReadOnly && <span className="dv-ro-pill" title="Read-only"><Icon name="lock" size={12} /></span>}
         </div>
-        <div className="dv-tools">
-          {!effectiveReadOnly && !fullScreen && study?.id && (
-            <button
-              type="button"
-              className="sm"
-              onClick={() => window.open(`/dicom-viewer?study=${study.id}`, "_blank", "noopener")}
-              title="Open in full browser tab"
-            >
-              Full tab
-            </button>
-          )}
-          {overlays.length > 0 && (
-            <button
-              type="button"
-              className={`sm ${showOverlays ? "primary" : ""}`}
-              onClick={() => setShowOverlays((v) => !v)}
-            >
-              {showOverlays ? "Hide AI boxes" : "Show AI boxes"} ({overlays.length})
-            </button>
-          )}
-           {!effectiveReadOnly && (
-            <button
-              type="button"
-              className="sm"
-              onClick={() => setShowMeta((v) => !v)}
-              aria-expanded={showMeta}
-            >
-              {showMeta ? "Hide DICOM config" : "DICOM config"}
-            </button>
-          )}
-          {onClose && (
-            <button type="button" className="sm ghost" onClick={onClose} aria-label="Close viewer">
-              <Icon name="x" size={16} />
-            </button>
-          )}
-        </div>
-      </header>
 
-      <div className="dv-toolbar" role="toolbar" aria-label="Viewer tools">
         <div className="dv-tool-group">
-          {TOOLS.filter((t) => !(effectiveReadOnly && t.clinicianOnly)).map((t) => (
+          {activeToolbarTools.map((t) => (
             <button
               key={t.id}
               type="button"
               title={t.title}
-              className={`sm${activeTool === t.id ? " active" : ""}`}
+              aria-label={t.title}
+              className={`dv-icon-btn${currentSelectedTool === t.id ? " active" : ""}`}
               onClick={() => selectTool(t.id)}
             >
-              {t.label}
+              <Icon name={t.icon} size={15} />
             </button>
           ))}
-          <button type="button" className="sm" title="Rotate 90° clockwise" onClick={rotate90}>
-            90°
+          {viewMode === "stack" && (
+            <button
+              type="button"
+              className="dv-icon-btn"
+              title="Rotate 90° clockwise"
+              aria-label="Rotate 90° clockwise"
+              onClick={rotate90}
+            >
+              <Icon name="rotateCw" size={15} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="dv-icon-btn"
+            title="Reset zoom, pan, rotation & W/L"
+            aria-label="Reset view"
+            onClick={resetView}
+          >
+            <Icon name="refreshCw" size={15} />
           </button>
-          <button type="button" className="sm" title="Reset zoom, pan, rotation & W/L" onClick={resetView}>
-            Reset
-          </button>
+
+          {viewMode === "stack" && stackState.total > 1 && (
+            <label className="dv-slice-ctrl" title={`Slice ${stackState.index + 1} of ${stackState.total}`}>
+              <span>{stackState.index + 1}/{stackState.total}</span>
+              <input
+                type="range"
+                min={0}
+                max={stackState.total - 1}
+                value={stackState.index}
+                onChange={(e) => goToSlice(e.target.value)}
+                aria-label="Slice index"
+              />
+            </label>
+          )}
+
+          {has3d && (
+            <select
+              className="dv-preset-select"
+              value={volumePreset}
+              onChange={(e) => setVolumePreset(e.target.value)}
+              title="3D volume rendering preset"
+              aria-label="3D volume rendering preset"
+            >
+              {DEFAULT_PRESET_LIST.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
+          )}
         </div>
 
-        {stackState.total > 1 && (
-          <label className="dv-slice-ctrl">
-            <span>Slice {stackState.index + 1} / {stackState.total}</span>
-            <input
-              type="range"
-              min={0}
-              max={stackState.total - 1}
-              value={stackState.index}
-              onChange={(e) => goToSlice(e.target.value)}
-            />
-          </label>
-        )}
-      </div>
+        <div className="dv-tools">
+          <div className="dv-mode-switch" role="group" aria-label="View mode">
+            {VIEW_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`dv-icon-btn${viewMode === m.id ? " active" : ""}`}
+                title={m.title}
+                aria-label={m.title}
+                onClick={() => setViewMode(m.id)}
+              >
+                <Icon name={m.icon} size={15} />
+              </button>
+            ))}
+          </div>
+          {!effectiveReadOnly && !fullScreen && study?.id && (
+            <button
+              type="button"
+              className="dv-icon-btn"
+              onClick={() => window.open(`/dicom-viewer?study=${study.id}`, "_blank", "noopener")}
+              title="Open in full browser tab"
+              aria-label="Open in full browser tab"
+            >
+              <Icon name="maximize" size={15} />
+            </button>
+          )}
+          {viewMode === "stack" && overlays.length > 0 && (
+            <button
+              type="button"
+              className={`dv-icon-btn${showOverlays ? " primary" : ""}`}
+              onClick={() => setShowOverlays((v) => !v)}
+              title={`${showOverlays ? "Hide" : "Show"} AI findings (${overlays.length})`}
+              aria-label="Toggle AI findings"
+            >
+              <Icon name="eye" size={15} />
+            </button>
+          )}
+          {!effectiveReadOnly && (
+            <button
+              type="button"
+              className={`dv-icon-btn${showMeta ? " active" : ""}`}
+              onClick={() => setShowMeta((v) => !v)}
+              aria-expanded={showMeta}
+              title={showMeta ? "Hide DICOM config" : "DICOM config"}
+              aria-label="Toggle DICOM config"
+            >
+              <Icon name="sliders" size={15} />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              className="dv-icon-btn ghost"
+              onClick={onClose}
+              title="Close viewer"
+              aria-label="Close viewer"
+            >
+              <Icon name="x" size={15} />
+            </button>
+          )}
+        </div>
+      </header>
 
       {seriesList.length > 0 && (
         <div className="dv-series" role="tablist" aria-label="Series">
@@ -349,65 +707,98 @@ export function EmbeddedDicomViewer({
         </div>
       )}
 
-      <div className="dv-stage">
+      <div className="dv-stage" ref={stageRef}>
         {loading ? (
           <div className="dv-status">Loading viewer configuration…</div>
         ) : err ? (
           <div className="dv-status"><Msg m={err} /></div>
         ) : (
-          <div className="dv-viewport-wrap">
-            <div
-              ref={viewportRef}
-              className="dv-viewport"
-              onContextMenu={(e) => e.preventDefault()}
-            />
+          <div className={`dv-viewport-wrap dv-layout-${viewMode}`}>
+            {viewMode === "stack" && (
+              <div className="dv-pane">
+                <div
+                  ref={stackRef}
+                  className="dv-viewport"
+                  onContextMenu={(e) => e.preventDefault()}
+                />
+                <div className="dv-corner dv-tl">
+                  <span>{study.patient_name || "Patient"}</span>
+                  <span>{study.patient_mrn || ""}</span>
+                </div>
+                <div className="dv-corner dv-tr">
+                  <span>{MODALITY[study.modality] || study.modality} · {study.body_part || "—"}</span>
+                  <span>{study.study_date}</span>
+                </div>
+                {showOverlays && overlays.length > 0 && (
+                  <svg className="dv-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="AI finding overlays">
+                    {overlays.map((box, i) => (
+                      <g key={box.id || i}>
+                        <rect
+                          x={box.x}
+                          y={box.y}
+                          width={box.w}
+                          height={box.h}
+                          className="dv-overlay-rect"
+                        />
+                        <text x={box.x + 1} y={Math.max(4, box.y - 1.2)} className="dv-overlay-label">
+                          {box.label}{box.confidence != null ? ` ${Math.round(box.confidence * 100)}%` : ""}
+                        </text>
+                      </g>
+                    ))}
+                  </svg>
+                )}
+                <div className="dv-corner dv-bl">
+                  <span>
+                    {stackState.total > 0
+                      ? `Slice ${stackState.index + 1}/${stackState.total}`
+                      : `Series: ${seriesList.length || cfg?.series_uids?.length || 0}`}
+                  </span>
+                </div>
+                <div className="dv-corner dv-br">
+                  <span>{effectiveReadOnly ? "READ-ONLY" : "CLINICIAN VIEW"}</span>
+                </div>
+              </div>
+            )}
+
+            {hasMpr && (
+              <>
+                <div className="dv-pane">
+                  <div ref={axialRef} className="dv-viewport" onContextMenu={(e) => e.preventDefault()} />
+                  <span className="dv-plane-badge" style={{ borderColor: PLANE_COLORS.axial, color: PLANE_COLORS.axial }}>
+                    Axial
+                  </span>
+                </div>
+                <div className="dv-pane">
+                  <div ref={coronalRef} className="dv-viewport" onContextMenu={(e) => e.preventDefault()} />
+                  <span className="dv-plane-badge" style={{ borderColor: PLANE_COLORS.coronal, color: PLANE_COLORS.coronal }}>
+                    Coronal
+                  </span>
+                </div>
+                <div className="dv-pane">
+                  <div ref={sagittalRef} className="dv-viewport" onContextMenu={(e) => e.preventDefault()} />
+                  <span className="dv-plane-badge" style={{ borderColor: PLANE_COLORS.sagittal, color: PLANE_COLORS.sagittal }}>
+                    Sagittal
+                  </span>
+                </div>
+              </>
+            )}
+
+            {has3d && (
+              <div className="dv-pane">
+                <div ref={vol3dRef} className="dv-viewport" onContextMenu={(e) => e.preventDefault()} />
+                <span className="dv-plane-badge dv-plane-3d">
+                  3D Volume · {volumePreset}
+                </span>
+              </div>
+            )}
 
             {(stackState.loading || stackState.error) && (
               <div className="dv-center-note dv-center-overlay">
                 <Icon name="layers" size={30} />
-                <strong>{stackState.loading ? "Loading DICOM series…" : "DICOMweb status"}</strong>
+                <strong>{stackState.loading ? "Loading DICOM volume…" : "DICOMweb status"}</strong>
                 <p>{stackState.loading ? `Fetching from ${dicomwebRoot}` : stackState.error}</p>
               </div>
             )}
-
-            <div className="dv-corner dv-tl">
-              <span>{study.patient_name || "Patient"}</span>
-              <span>{study.patient_mrn || ""}</span>
-            </div>
-            <div className="dv-corner dv-tr">
-              <span>{MODALITY[study.modality] || study.modality} · {study.body_part || "—"}</span>
-              <span>{study.study_date}</span>
-            </div>
-
-            {showOverlays && overlays.length > 0 && (
-              <svg className="dv-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="AI finding overlays">
-                {overlays.map((box, i) => (
-                  <g key={box.id || i}>
-                    <rect
-                      x={box.x}
-                      y={box.y}
-                      width={box.w}
-                      height={box.h}
-                      className="dv-overlay-rect"
-                    />
-                    <text x={box.x + 1} y={Math.max(4, box.y - 1.2)} className="dv-overlay-label">
-                      {box.label}{box.confidence != null ? ` ${Math.round(box.confidence * 100)}%` : ""}
-                    </text>
-                  </g>
-                ))}
-              </svg>
-            )}
-
-            <div className="dv-corner dv-bl">
-              <span>
-                {stackState.total > 0
-                  ? `Slice ${stackState.index + 1}/${stackState.total}`
-                  : `Series: ${seriesList.length || cfg?.series_uids?.length || 0}`}
-              </span>
-            </div>
-            <div className="dv-corner dv-br">
-              <span>{effectiveReadOnly ? "READ-ONLY" : "CLINICIAN VIEW"}</span>
-            </div>
           </div>
         )}
       </div>

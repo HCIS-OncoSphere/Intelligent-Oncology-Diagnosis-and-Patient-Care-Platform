@@ -1,4 +1,8 @@
-import { init as coreInit } from "@cornerstonejs/core";
+import {
+  init as coreInit,
+  volumeLoader,
+  cornerstoneStreamingImageVolumeLoader,
+} from "@cornerstonejs/core";
 import dicomImageLoader from "@cornerstonejs/dicom-image-loader";
 import {
   init as toolsInit,
@@ -9,18 +13,25 @@ import {
   PlanarRotateTool,
   StackScrollTool,
   LengthTool,
+  CrosshairsTool,
+  TrackballRotateTool,
 } from "@cornerstonejs/tools";
 import { api as dicomwebApi } from "dicomweb-client";
 
 let initPromise = null;
 
 /**
- * Initialize Cornerstone3D core, DICOM image loader (with JWT auth), and tools once.
+ * Initialize Cornerstone3D core, volume loader, DICOM image loader (with JWT auth), and tools once.
  */
 export function ensureCornerstoneInit() {
   if (!initPromise) {
     initPromise = (async () => {
       await coreInit();
+      volumeLoader.registerUnknownVolumeLoader(cornerstoneStreamingImageVolumeLoader);
+      volumeLoader.registerVolumeLoader(
+        "cornerstoneStreamingImageVolume",
+        cornerstoneStreamingImageVolumeLoader
+      );
       dicomImageLoader.init({
         beforeSend: (xhr) => {
           const token = localStorage.getItem("access");
@@ -36,6 +47,8 @@ export function ensureCornerstoneInit() {
       addTool(PlanarRotateTool);
       addTool(StackScrollTool);
       addTool(LengthTool);
+      addTool(CrosshairsTool);
+      addTool(TrackballRotateTool);
     })();
   }
   return initPromise;
@@ -75,6 +88,12 @@ export async function fetchSeriesImageIds({ dicomwebRoot, studyUid, seriesUid })
   if (!instances || instances.length === 0) return [];
 
   const sorted = [...instances].sort((a, b) => {
+    const posA = a?.["00200032"]?.Value;
+    const posB = b?.["00200032"]?.Value;
+    if (Array.isArray(posA) && posA.length >= 3 && Array.isArray(posB) && posB.length >= 3) {
+      const dz = Number(posA[2]) - Number(posB[2]);
+      if (Number.isFinite(dz) && dz !== 0) return dz;
+    }
     const numA = Number(tagValue(a, "00200013") ?? 0);
     const numB = Number(tagValue(b, "00200013") ?? 0);
     return numA - numB;

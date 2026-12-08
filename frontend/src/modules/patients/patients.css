@@ -302,6 +302,67 @@
   border-color: var(--accent);
   color: #fff;
 }
+.dv-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  margin: 0;
+  border-radius: 7px;
+  background: #221938;
+  color: #dcd3f0;
+  border: 1px solid #362a57;
+  cursor: pointer;
+}
+.dv-icon-btn:hover:not(:disabled) {
+  background: #332656;
+  border-color: #6b55a8;
+  color: #fff;
+}
+.dv-icon-btn.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.dv-icon-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.dv-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: #120d20;
+  border: 1px solid #2b2144;
+  border-radius: 8px;
+}
+.dv-mode-switch .dv-icon-btn {
+  width: 28px;
+  height: 26px;
+  background: transparent;
+  border-color: transparent;
+  color: #c7bce0;
+  border-radius: 6px;
+}
+.dv-mode-switch .dv-icon-btn.active {
+  background: var(--violet);
+  border-color: var(--violet);
+  color: #fff;
+}
+.dv-preset-select {
+  background: #221938;
+  color: #ece6f7;
+  border: 1px solid #362a57;
+  border-radius: 7px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: .78rem;
+  width: auto;
+  margin: 0;
+}
 .dv-series {
   display: flex;
   flex-wrap: wrap;
@@ -352,6 +413,62 @@
   position: relative;
   width: 100%;
   height: 480px;
+  display: grid;
+  background: #2b2144;
+  gap: 2px;
+}
+.dv-viewport-wrap.dv-layout-stack,
+.dv-viewport-wrap.dv-layout-3d {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+.dv-viewport-wrap.dv-layout-mpr {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: 1fr;
+  height: 440px;
+}
+.dv-viewport-wrap.dv-layout-mpr3d {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  height: 620px;
+}
+@media (max-width: 900px) {
+  .dv-viewport-wrap.dv-layout-mpr {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(3, 300px);
+    height: auto;
+  }
+  .dv-viewport-wrap.dv-layout-mpr3d {
+    grid-template-columns: 1fr;
+    grid-template-rows: repeat(4, 300px);
+    height: auto;
+  }
+}
+.dv-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+}
+.dv-plane-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 600;
+  letter-spacing: .02em;
+  background: rgba(13, 10, 22, 0.78);
+  border: 1px solid #3a2d5e;
+  pointer-events: none;
+}
+.dv-plane-badge.dv-plane-3d {
+  color: #c4b5fd;
+  border-color: #7c3aed;
 }
 .dv-viewport {
   width: 100%;
