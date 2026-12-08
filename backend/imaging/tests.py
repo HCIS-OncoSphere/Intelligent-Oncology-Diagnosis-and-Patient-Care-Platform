@@ -1,4 +1,4 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from accounts.testing import BaseCase
 
@@ -139,3 +139,23 @@ class ImagingTests(BaseCase):
         self.assertEqual(get_res.status_code, 200)
         self.assertEqual(get_res.data["annotations"][0]["annotationUID"], "ann-1")
         self.assertEqual(self.c.put(ann_url, {"series_uid": "1.2.840.1.1", "annotations": []}, format="json").status_code, 403)
+
+    @patch("imaging.sync.requests.Session")
+    def test_sync_uses_slice_date_when_study_date_is_missing(self, session):
+        api = session.return_value.__enter__.return_value
+        api.post.return_value.json.return_value = [{
+            "ID": "abc", "PatientMainDicomTags": {"PatientID": self.pt1.mrn},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.3"},
+        }]
+        series = Mock()
+        instance = Mock()
+        api.get.side_effect = [series, instance]
+        series.json.return_value = [{
+            "MainDicomTags": {"SeriesInstanceUID": "1.2.3.4", "Modality": "CT"},
+            "Instances": ["abc-def"],
+        }]
+        instance.json.return_value = {"ContentDate": "20250921"}
+        self.as_doctor()
+        response = self.c.post("/api/imaging/studies/sync/", {"mrn": self.pt1.mrn}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data[0]["study_date"], "2025-09-21")
