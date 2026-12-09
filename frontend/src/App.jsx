@@ -33,7 +33,7 @@ const DESCRIPTIONS = {
 };
 // Sidebar icon per page (see shared/Icon.jsx); pages not listed here get a plain dot.
 const NAV_ICONS = { home: "home", patients: "users", appointments: "calendar", records: "clipboard", billing: "receipt", imaging: "image",
-  cdss: "microscope", reports: "barChart", hl7: "activity", admin: "shield" };
+  "orthanc-sync": "refreshCw", cdss: "microscope", reports: "barChart", hl7: "activity", admin: "shield" };
 const MOBILE = "(max-width: 900px)";
 const today = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
 

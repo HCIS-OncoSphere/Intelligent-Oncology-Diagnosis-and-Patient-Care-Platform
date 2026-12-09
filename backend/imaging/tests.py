@@ -159,3 +159,254 @@ class ImagingTests(BaseCase):
         response = self.c.post("/api/imaging/studies/sync/", {"mrn": self.pt1.mrn}, format="json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data[0]["study_date"], "2025-09-21")
+
+    def _make_dcm_bytes(self, study_uid="1.2.840.777", series_uid="1.2.840.777.1", sop_uid="1.2.840.777.1.1", patient_id="ANON-001"):
+        import io
+        import pydicom
+        from pydicom.dataset import FileDataset, FileMetaDataset
+        from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian
+
+        meta = FileMetaDataset()
+        meta.MediaStorageSOPClassUID = CTImageStorage
+        meta.MediaStorageSOPInstanceUID = sop_uid
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset("slice.dcm", {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.PatientID = patient_id
+        ds.PatientName = "Anonymous"
+        ds.StudyInstanceUID = study_uid
+        ds.SeriesInstanceUID = series_uid
+        ds.SOPClassUID = CTImageStorage
+        ds.SOPInstanceUID = sop_uid
+        ds.Modality = "CT"
+        ds.StudyDate = "20261205"
+        ds.StudyDescription = "Chest CT"
+        ds.Rows = 2
+        ds.Columns = 2
+        ds.BitsAllocated = 16
+        ds.BitsStored = 16
+        ds.HighBit = 15
+        ds.PixelRepresentation = 1
+        ds.SamplesPerPixel = 1
+        ds.PhotometricInterpretation = "MONOCHROME2"
+        ds.PixelData = b"\x00\x00" * 4
+        buf = io.BytesIO()
+        ds.save_as(buf)
+        return buf.getvalue()
+
+    @patch("imaging.sync.requests.Session")
+    def test_orthanc_studies_inventory_and_permissions(self, session):
+        # Unauthenticated -> 401; Patient -> 403
+        self.assertEqual(self.c.get("/api/imaging/orthanc-studies/").status_code, 401)
+        self.as_p1()
+        self.assertEqual(self.c.get("/api/imaging/orthanc-studies/").status_code, 403)
+        session.assert_not_called()
+
+        # Pre-register one study as linked
+        self.as_doctor()
+        self.c.post("/api/imaging/studies/", self.body("1.2.840.1"), format="json")
+
+        api = session.return_value.__enter__.return_value
+        studies_resp = Mock()
+        studies_resp.json.return_value = [
+            {
+                "ID": "aaa-111",
+                "PatientMainDicomTags": {"PatientID": self.pt1.mrn, "PatientName": "Old^Name"},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.1", "StudyDate": "20261110", "StudyDescription": "Abdomen CT"},
+                "Series": ["s1"],
+            },
+            {
+                "ID": "bbb-222",
+                "PatientMainDicomTags": {"PatientID": self.pt2.mrn, "PatientName": "LIDC^0033"},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.2", "StudyDate": "20261201", "StudyDescription": "Lung CT"},
+                "Series": ["s2"],
+            },
+            {
+                "ID": "ccc-333",
+                "PatientMainDicomTags": {"PatientID": "LIDC-UNKNOWN", "PatientName": "Anon"},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.3", "StudyDate": "20261202", "StudyDescription": "Brain MRI"},
+                "Series": ["s3"],
+            },
+        ]
+        s1, s2, s3 = Mock(), Mock(), Mock()
+        s1.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.1.1", "Modality": "CT"}, "Instances": ["i1", "i2"]}]
+        s2.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.2.1", "Modality": "CT", "BodyPartExamined": "CHEST"}, "Instances": ["i3"]}]
+        s3.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.3.1", "Modality": "MR"}, "Instances": ["i4", "i5", "i6"]}]
+        api.get.side_effect = [studies_resp, s1, s2, s3]
+
+        res = self.c.get("/api/imaging/orthanc-studies/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["summary"], {"total": 3, "unlinked": 2, "linked": 1, "auto_matchable": 1})
+        by_id = {row["orthanc_id"]: row for row in res.data["studies"]}
+        self.assertEqual(by_id["aaa-111"]["status"], "linked")
+        self.assertEqual(by_id["aaa-111"]["linked_study"]["patient_mrn"], self.pt1.mrn)
+        self.assertEqual(by_id["bbb-222"]["status"], "unlinked")
+        self.assertEqual(by_id["bbb-222"]["suggested_patient"]["id"], self.pt2.id)
+        self.assertEqual(by_id["ccc-333"]["status"], "unlinked")
+        self.assertIsNone(by_id["ccc-333"]["suggested_patient"])
+
+    @patch("imaging.sync.requests.Session")
+    def test_orthanc_link_reassign_and_tag_update(self, session):
+        api = session.return_value.__enter__.return_value
+        study_resp = Mock()
+        study_resp.json.return_value = {
+            "ID": "bbb-222",
+            "PatientMainDicomTags": {"PatientID": "ANON-001"},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.840.55", "StudyDate": "20261203", "StudyDescription": "Thorax"},
+        }
+        series_resp = Mock()
+        series_resp.json.return_value = [{
+            "MainDicomTags": {"SeriesInstanceUID": "1.2.840.55.1", "Modality": "CT", "BodyPartExamined": "CHEST"},
+            "Instances": ["i1", "i2"],
+        }]
+        api.get.side_effect = [study_resp, series_resp]
+
+        # Patient forbidden
+        self.as_p1()
+        self.assertEqual(self.c.post("/api/imaging/orthanc-studies/link/", {"orthanc_id": "bbb-222", "patient": self.pt1.id}, format="json").status_code, 403)
+
+        # Doctor links unlinked study
+        self.as_doctor()
+        r = self.c.post(
+            "/api/imaging/orthanc-studies/link/",
+            {"orthanc_id": "bbb-222", "patient": self.pt1.id, "body_part": "Lung"},
+            format="json",
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["patient"], self.pt1.id)
+        self.assertEqual(r.data["body_part"], "Lung")
+        self.assertEqual(r.data["series"][0]["num_instances"], 2)
+
+        # Linking to another patient without allow_reassign -> 409
+        api.get.side_effect = [study_resp, series_resp]
+        conflict = self.c.post(
+            "/api/imaging/orthanc-studies/link/",
+            {"orthanc_id": "bbb-222", "patient": self.pt2.id},
+            format="json",
+        )
+        self.assertEqual(conflict.status_code, 409)
+
+        # Reassign + update Orthanc tags -> 200 and calls /modify + DELETE old study
+        mod_resp = Mock()
+        mod_resp.json.return_value = {"ID": "bbb-222-eee"}
+        api.post.return_value = mod_resp
+        del_resp = Mock(status_code=200)
+        api.delete.return_value = del_resp
+        new_study_resp = Mock()
+        new_study_resp.json.return_value = {
+            "ID": "bbb-222-eee",
+            "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.840.55", "StudyDate": "20261203", "StudyDescription": "Thorax"},
+        }
+        api.get.side_effect = [new_study_resp, series_resp]
+        reassigned = self.c.post(
+            "/api/imaging/orthanc-studies/link/",
+            {"orthanc_id": "bbb-222", "patient": self.pt2.id, "allow_reassign": True, "update_orthanc_tags": True},
+            format="json",
+        )
+        self.assertEqual(reassigned.status_code, 200)
+        self.assertEqual(reassigned.data["patient"], self.pt2.id)
+        self.assertEqual(api.post.call_args.kwargs["json"]["Replace"]["PatientID"], self.pt2.mrn)
+        api.delete.assert_called_once()
+
+    @patch("imaging.sync.requests.Session")
+    def test_orthanc_upload_stamps_mrn_pushes_to_orthanc_and_links_patient(self, session):
+        import io
+        import zipfile
+        import pydicom
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        api = session.return_value.__enter__.return_value
+        uploaded_blobs = []
+
+        def fake_post(url, data=None, **kwargs):
+            uploaded_blobs.append((url, data))
+            resp = Mock(ok=True, status_code=200)
+            resp.json.return_value = {"ID": f"a000-{len(uploaded_blobs)}", "ParentStudy": "deadbeef-0001", "Status": "Success"}
+            return resp
+
+        api.post.side_effect = fake_post
+        study_resp = Mock()
+        study_resp.json.return_value = {
+            "ID": "deadbeef-0001",
+            "PatientMainDicomTags": {"PatientID": self.pt1.mrn},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.840.777", "StudyDate": "20261205", "StudyDescription": "Chest CT"},
+        }
+        series_resp = Mock()
+        series_resp.json.return_value = [{
+            "MainDicomTags": {"SeriesInstanceUID": "1.2.840.777.1", "Modality": "CT"},
+            "Instances": ["a000-1", "a000-2"],
+        }]
+        api.get.side_effect = [study_resp, series_resp]
+
+        dcm1 = self._make_dcm_bytes(sop_uid="1.2.840.777.1.1")
+        dcm2 = self._make_dcm_bytes(sop_uid="1.2.840.777.1.2")
+
+        # Pack dcm2 + a non-DICOM readme into a zip archive to test both direct .dcm and .zip uploads
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("series/slice_002.dcm", dcm2)
+            zf.writestr("series/README.txt", b"not a dicom file")
+
+        f1 = SimpleUploadedFile("slice_001.dcm", dcm1, content_type="application/dicom")
+        f2 = SimpleUploadedFile("extra.zip", zbuf.getvalue(), content_type="application/zip")
+
+        # Patient forbidden
+        self.as_p1()
+        self.assertEqual(
+            self.c.post("/api/imaging/orthanc-studies/upload/", {"patient": self.pt1.id, "files": [f1]}, format="multipart").status_code,
+            403,
+        )
+
+        # Doctor uploads directly -> stamped with patient MRN, pushed to Orthanc, linked in Django
+        f1.seek(0)
+        self.as_doctor()
+        res = self.c.post(
+            "/api/imaging/orthanc-studies/upload/",
+            {"patient": self.pt1.id, "body_part": "Chest", "description": "Baseline CT", "files": [f1, f2]},
+            format="multipart",
+        )
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data["uploaded_instances"], 2)
+        self.assertEqual(res.data["skipped_files"], 1)
+        self.assertEqual(len(res.data["studies"]), 1)
+        self.assertEqual(res.data["studies"][0]["patient"], self.pt1.id)
+        self.assertEqual(res.data["studies"][0]["body_part"], "Chest")
+        self.assertEqual(res.data["studies"][0]["description"], "Baseline CT")
+        self.assertEqual(res.data["studies"][0]["series"][0]["num_instances"], 2)
+
+        # Confirm every blob sent to Orthanc had its DICOM PatientID rewritten to patient.mrn
+        self.assertEqual(len(uploaded_blobs), 2)
+        for url, blob in uploaded_blobs:
+            self.assertTrue(url.endswith("/instances"))
+            ds = pydicom.dcmread(io.BytesIO(blob))
+            self.assertEqual(ds.PatientID, self.pt1.mrn)
+            self.assertEqual(ds.StudyInstanceUID, "1.2.840.777")
+
+    @patch("imaging.sync.requests.Session")
+    def test_orthanc_auto_sync_matches_by_mrn(self, session):
+        api = session.return_value.__enter__.return_value
+        studies_resp = Mock()
+        studies_resp.json.return_value = [
+            {
+                "ID": "cafe-0001",
+                "PatientMainDicomTags": {"PatientID": self.pt1.mrn},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.888", "StudyDate": "20261206"},
+            },
+            {
+                "ID": "cafe-0002",
+                "PatientMainDicomTags": {"PatientID": "UNKNOWN-MRN"},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.889", "StudyDate": "20261206"},
+            },
+        ]
+        series_resp = Mock()
+        series_resp.json.return_value = [{
+            "MainDicomTags": {"SeriesInstanceUID": "1.2.840.888.1", "Modality": "CT"},
+            "Instances": ["i1"],
+        }]
+        api.get.side_effect = [studies_resp, series_resp]
+
+        self.as_doctor()
+        res = self.c.post("/api/imaging/orthanc-studies/auto-sync/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["synced_count"], 1)
+        self.assertEqual(res.data["studies"][0]["patient"], self.pt1.id)

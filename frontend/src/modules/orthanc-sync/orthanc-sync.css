@@ -1,0 +1,305 @@
+/* Orthanc Sync & Direct DICOM Upload page */
+.os-upload-card {
+  border-top: 4px solid var(--primary);
+}
+
+.os-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.os-head-row h3 {
+  margin: 0 0 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.os-head-row p {
+  margin: 0;
+}
+
+.os-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 16px;
+  margin-bottom: 14px;
+}
+
+.os-form-grid label {
+  display: flex;
+  margin: 0;
+}
+
+.os-form-grid input,
+.os-form-grid select {
+  width: 100%;
+}
+
+.os-optional {
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 14px;
+  background: var(--surface-2);
+}
+
+.os-optional summary {
+  cursor: pointer;
+  font-size: .86rem;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+}
+
+.os-optional[open] summary {
+  margin-bottom: 12px;
+  color: var(--text);
+}
+
+.os-patient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: .84rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+.os-patient-pill code {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: .8rem;
+}
+
+.os-dropzone {
+  border: 2px dashed var(--border);
+  border-radius: 14px;
+  padding: 22px 18px;
+  text-align: center;
+  background: var(--surface-2);
+  transition: border-color .15s ease, background .15s ease;
+  margin-bottom: 14px;
+}
+
+.os-dropzone.over {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.os-drop-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  margin: 0 auto 10px;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--primary);
+  border: 1px solid var(--border);
+}
+
+.os-drop-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.os-file-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  text-align: left;
+  font-size: .88rem;
+}
+
+.os-progress-wrap {
+  margin: 12px 0;
+}
+
+.os-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: .84rem;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.os-progress-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.os-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary), var(--accent));
+  transition: width .2s ease;
+}
+
+.os-result-links {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.os-result-links li {
+  margin: 4px 0;
+}
+
+.os-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.os-toolbar .segmented {
+  margin-bottom: 0;
+}
+
+.os-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.os-search {
+  min-width: 220px;
+}
+
+.os-study-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.os-study-title {
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.os-uid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .76rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.os-link-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+}
+
+.os-link-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.os-link-row select {
+  flex: 1 1 190px;
+  min-height: 34px;
+  padding: 5px 8px;
+  font-size: .88rem;
+}
+
+.os-link-row input[type="text"] {
+  flex: 0 1 130px;
+  min-height: 34px;
+  padding: 5px 8px;
+  font-size: .88rem;
+}
+
+.os-checkbox {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  font-size: .8rem;
+  font-weight: 500;
+  color: var(--muted);
+  margin: 0;
+  cursor: pointer;
+}
+
+.os-checkbox input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.os-badge-unlinked {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.os-badge-linked {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.os-badge-match {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.os-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.os-offline {
+  border-left: 4px solid var(--danger);
+}
+
+.os-offline code {
+  background: var(--surface-2);
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: .85rem;
+}
+
+@media (max-width: 640px) {
+  .os-search {
+    min-width: 0;
+    width: 100%;
+  }
+  .os-link-controls {
+    min-width: 200px;
+  }
+}

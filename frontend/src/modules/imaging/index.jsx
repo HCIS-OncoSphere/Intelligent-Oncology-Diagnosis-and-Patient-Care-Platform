@@ -1,5 +1,6 @@
 // Owner: Aliaa (Phase 3). Backend: imaging/
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../../api.js";
 import { Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
 
@@ -109,8 +110,19 @@ function Imaging({ me }) {
 
   return (
     <>
-      {staff && <SyncStudies onSynced={load} canOpen={canOpen} />}
-      {staff && <RegisterStudy onCreated={load} />}
+      {staff && (
+        <div className="card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <strong>Upload DICOM scans or sync from Orthanc</strong>
+            <p className="hint" style={{ margin: "4px 0 0" }}>
+              Pick a patient and drop DICOM files or a scan folder — everything is tagged, pushed to Orthanc, and linked automatically with zero manual entry.
+            </p>
+          </div>
+          <Link to="/orthanc-sync" style={{ textDecoration: "none" }}>
+            <button type="button" className="primary">Upload / Orthanc Sync</button>
+          </Link>
+        </div>
+      )}
       <Table
         head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ...(canOpen ? [""] : [])]}
         empty="No studies yet."
@@ -132,6 +144,15 @@ function Imaging({ me }) {
           </tr>
         ))}
       />
+      {staff && (
+        <details style={{ marginTop: 12 }}>
+          <summary className="hint" style={{ cursor: "pointer", fontWeight: 600, marginBottom: 12 }}>
+            Advanced / Manual tools (Sync by MRN or Register by UID)
+          </summary>
+          <SyncStudies onSynced={load} canOpen={canOpen} />
+          <RegisterStudy onCreated={load} />
+        </details>
+      )}
     </>
   );
 }

@@ -7,14 +7,22 @@ from django.conf import settings
 from django.http import StreamingHttpResponse
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts.permissions import IsStaffRole
-
+from appointments.models import Appointment
 from patients.models import Patient
 from .models import ImagingSeries, ImagingStudy, StudyAnnotation
-from .sync import sync_studies
+from .sync import (
+    UploadValidationError,
+    auto_sync_matching_studies,
+    link_orthanc_study,
+    list_orthanc_studies,
+    sync_studies,
+    upload_dicom_files_to_orthanc,
+)
 
 
 class SeriesSerializer(serializers.ModelSerializer):
@@ -202,3 +210,152 @@ class DicomWebProxyView(APIView):
         if "Content-Length" in upstream.headers and "Content-Encoding" not in upstream.headers:
             response["Content-Length"] = upstream.headers["Content-Length"]
         return response
+
+
+def _resolve_patient_and_appointment(data):
+    raw_patient = data.get("patient")
+    if raw_patient in (None, ""):
+        return None, None, Response({"patient": ["Select a patient."]}, status=400)
+    try:
+        patient_id = int(raw_patient)
+    except (TypeError, ValueError):
+        return None, None, Response({"patient": ["Must be a valid patient ID."]}, status=400)
+
+    patient = Patient.objects.select_related("user").filter(pk=patient_id).first()
+    if patient is None:
+        return None, None, Response({"detail": "Patient not found."}, status=404)
+
+    appointment = None
+    raw_appt = data.get("appointment")
+    if raw_appt not in (None, ""):
+        try:
+            appt_id = int(raw_appt)
+        except (TypeError, ValueError):
+            return None, None, Response({"appointment": ["Must be a valid appointment ID."]}, status=400)
+        appointment = Appointment.objects.filter(pk=appt_id).first()
+        if appointment is None:
+            return None, None, Response({"appointment": ["Appointment not found."]}, status=404)
+        if appointment.patient_id != patient.id:
+            return None, None, Response({"appointment": ["Appointment does not belong to this patient."]}, status=400)
+
+    return patient, appointment, None
+
+
+def _as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+class OrthancStudiesView(APIView):
+    """Staff-only live inventory of all studies in Orthanc and their OncoSphere link status."""
+    permission_classes = [IsStaffRole]
+
+    def get(self, request):
+        try:
+            payload = list_orthanc_studies()
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            return Response(
+                {"detail": "Could not reach Orthanc or read its study list. Check that Orthanc is running."},
+                status=502,
+            )
+        return Response(payload)
+
+
+class OrthancLinkView(APIView):
+    """Link (or reassign) an existing Orthanc study to an OncoSphere patient without re-uploading."""
+    permission_classes = [IsStaffRole]
+
+    def post(self, request):
+        orthanc_id = (request.data.get("orthanc_id") or "").strip()
+        if not orthanc_id:
+            return Response({"orthanc_id": ["Orthanc study ID is required."]}, status=400)
+
+        patient, appointment, err = _resolve_patient_and_appointment(request.data)
+        if err is not None:
+            return err
+
+        body_part = str(request.data.get("body_part") or "").strip()
+        description = str(request.data.get("description") or "").strip()
+        allow_reassign = _as_bool(request.data.get("allow_reassign", False))
+        update_orthanc_tags = _as_bool(request.data.get("update_orthanc_tags", False))
+
+        try:
+            study = link_orthanc_study(
+                orthanc_id,
+                patient,
+                request.user,
+                appointment=appointment,
+                body_part=body_part,
+                description=description,
+                allow_reassign=allow_reassign,
+                update_orthanc_tags=update_orthanc_tags,
+            )
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return Response({"detail": "Orthanc study not found."}, status=404)
+            return Response({"detail": "Orthanc returned an error while linking this study."}, status=502)
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            return Response({"detail": "Orthanc returned unavailable or incomplete study data."}, status=502)
+
+        return Response(StudySerializer(study, context={"request": request}).data)
+
+
+class OrthancAutoSyncView(APIView):
+    """Automatically link every Orthanc study whose DICOM PatientID matches an OncoSphere patient MRN."""
+    permission_classes = [IsStaffRole]
+
+    def post(self, request):
+        try:
+            result = auto_sync_matching_studies(request.user)
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            return Response({"detail": "Orthanc returned unavailable or incomplete study data."}, status=502)
+        return Response({
+            "synced_count": len(result["studies"]),
+            "skipped_conflicts": result["skipped_conflicts"],
+            "studies": StudySerializer(result["studies"], many=True, context={"request": request}).data,
+        })
+
+
+class OrthancUploadView(APIView):
+    """Upload DICOM files (or .zip), stamp patient MRN & name, push to Orthanc, and link in OncoSphere."""
+    permission_classes = [IsStaffRole]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        patient, appointment, err = _resolve_patient_and_appointment(request.data)
+        if err is not None:
+            return err
+
+        files = request.FILES.getlist("files") or request.FILES.getlist("file")
+        if not files:
+            return Response({"files": ["Attach at least one DICOM (.dcm) or .zip file."]}, status=400)
+
+        body_part = str(request.data.get("body_part") or "").strip()
+        description = str(request.data.get("description") or "").strip()
+
+        try:
+            result = upload_dicom_files_to_orthanc(
+                files,
+                patient,
+                request.user,
+                appointment=appointment,
+                body_part=body_part,
+                description=description,
+            )
+        except UploadValidationError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            return Response({"detail": "Failed to upload DICOM files to Orthanc."}, status=502)
+
+        return Response(
+            {
+                "uploaded_instances": result["uploaded_instances"],
+                "skipped_files": result["skipped_files"],
+                "failed_files": result["failed_files"],
+                "studies": StudySerializer(result["studies"], many=True, context={"request": request}).data,
+            },
+            status=201,
+        )

@@ -9,3 +9,5 @@ argon2-cffi>=23.1
 Pillow>=10.4
 # Verifies Google ID tokens server-to-server (patient sign-up / sign-in with Google)
 requests>=2.31.0
+# Reads and stamps PatientID/PatientName on uploaded DICOM files before pushing to Orthanc
+pydicom>=2.4
