@@ -22,6 +22,7 @@ import {
   EraserTool,
   CrosshairsTool,
   TrackballRotateTool,
+  OrientationMarkerTool,
 } from "@cornerstonejs/tools";
 import { api as dicomwebApi } from "dicomweb-client";
 
@@ -63,6 +64,7 @@ export function ensureCornerstoneInit() {
       addTool(EraserTool);
       addTool(CrosshairsTool);
       addTool(TrackballRotateTool);
+      addTool(OrientationMarkerTool);
     })();
   }
   return initPromise;
