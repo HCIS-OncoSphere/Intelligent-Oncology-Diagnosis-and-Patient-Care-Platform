@@ -84,7 +84,47 @@ const MPR_TOOLS = [
   { id: EraserTool.toolName, icon: "eraser", title: "Erase annotation", clinicianOnly: true },
 ];
 
-const VOLUME_PRESETS = (CONSTANTS?.VIEWPORT_PRESETS || []).map((p) => p.name);
+// Only clinician measurement/annotation tools are persisted. Tools like Crosshairs keep
+// live DOM elements in their annotation state, which cannot (and should not) be saved.
+const SAVABLE_TOOL_NAMES = new Set(
+  STACK_TOOLS.filter((t) => t.clinicianOnly && t.id !== EraserTool.toolName).map((t) => t.id)
+);
+
+function isSavableAnnotation(ann) {
+  return Boolean(ann?.annotationUID && SAVABLE_TOOL_NAMES.has(ann?.metadata?.toolName));
+}
+
+// JSON-safe deep copy that drops DOM nodes, functions and circular references
+// (shared, non-circular references are kept).
+function toPlainJson(value, ancestors = new Set()) {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "function" || typeof value === "symbol" || typeof value === "undefined") return undefined;
+    if (typeof value === "number" && !Number.isFinite(value)) return null;
+    return value;
+  }
+  if (typeof Node !== "undefined" && value instanceof Node) return undefined;
+  if (ancestors.has(value)) return undefined;
+  if (ArrayBuffer.isView(value)) return Array.from(value);
+  if (typeof value.toJSON === "function") return toPlainJson(value.toJSON(), ancestors);
+  ancestors.add(value);
+  let out;
+  if (Array.isArray(value)) {
+    out = value.map((v) => {
+      const c = toPlainJson(v, ancestors);
+      return c === undefined ? null : c;
+    });
+  } else {
+    out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const c = toPlainJson(v, ancestors);
+      if (c !== undefined) out[k] = c;
+    }
+  }
+  ancestors.delete(value);
+  return out;
+}
+
+const VOLUME_PRESETS =(CONSTANTS?.VIEWPORT_PRESETS || []).map((p) => p.name);
 const DEFAULT_PRESET_LIST = VOLUME_PRESETS.length
   ? VOLUME_PRESETS
   : ["CT-Bone", "CT-Soft-Tissue", "CT-Lung", "CT-Chest-Contrast-Enhanced", "CT-MIP", "CT-AAA", "MR-Default", "MR-Angio", "MR-MIP"];
@@ -170,6 +210,7 @@ export function EmbeddedDicomViewer({
   const [volumePreset, setVolumePreset] = useState(() => defaultPresetForModality(study?.modality));
   const [stackState, setStackState] = useState({ loading: false, total: 0, index: 0, error: null });
   const [saveStatus, setSaveStatus] = useState("idle");
+  const [saveError, setSaveError] = useState(null);
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareStudies, setCompareStudies] = useState([]);
@@ -351,7 +392,7 @@ export function EmbeddedDicomViewer({
               `/imaging/studies/${study.id}/annotations/?series_uid=${encodeURIComponent(activeSeriesUid || "")}`
             );
             for (const ann of saved?.annotations || []) {
-              if (ann?.annotationUID && !annotation.state.getAnnotation(ann.annotationUID)) {
+              if (isSavableAnnotation(ann) && !annotation.state.getAnnotation(ann.annotationUID)) {
                 annotation.state.addAnnotation(ann, stackEl);
               }
             }
@@ -538,7 +579,7 @@ export function EmbeddedDicomViewer({
               `/imaging/studies/${study.id}/annotations/?series_uid=${encodeURIComponent(activeSeriesUid || "")}`
             );
             for (const ann of saved?.annotations || []) {
-              if (ann?.annotationUID && !annotation.state.getAnnotation(ann.annotationUID)) {
+              if (isSavableAnnotation(ann) && !annotation.state.getAnnotation(ann.annotationUID)) {
                 annotation.state.addAnnotation(ann, axialRef.current);
               }
             }
@@ -912,19 +953,22 @@ export function EmbeddedDicomViewer({
     try {
       const fuid = frameOfRefRef.current;
       const all = annotation.state.getAllAnnotations() || [];
-      const scoped = fuid
-        ? all.filter((a) => a?.metadata?.FrameOfReferenceUID === fuid)
-        : all;
-      const payload = JSON.parse(JSON.stringify(scoped));
+      const scoped = all.filter(
+        (a) => isSavableAnnotation(a) && (!fuid || a?.metadata?.FrameOfReferenceUID === fuid)
+      );
+      const payload = scoped.map((a) => toPlainJson(a));
       await api(`/imaging/studies/${study.id}/annotations/`, {
         method: "PUT",
         body: { series_uid: activeSeriesUid || "", annotations: payload },
       });
+      setSaveError(null);
       setSaveStatus("saved");
       setTimeout(() => setSaveStatus("idle"), 2000);
-    } catch {
+    } catch (e) {
+      console.error("Saving annotations failed", e);
+      setSaveError(e?.status ? errorText(e) : e?.message || "Could not save annotations.");
       setSaveStatus("error");
-      setTimeout(() => setSaveStatus("idle"), 2500);
+      setTimeout(() => setSaveStatus("idle"), 4000);
     }
   };
 
@@ -1070,7 +1114,7 @@ export function EmbeddedDicomViewer({
               className={`dv-save-btn${saveStatus === "saved" ? " saved" : saveStatus === "error" ? " error" : ""}`}
               onClick={saveAnnotations}
               disabled={saveStatus === "saving"}
-              title="Save measurements & annotations to database"
+              title={saveStatus === "error" && saveError ? `Save failed: ${saveError}` : "Save measurements & annotations to database"}
               aria-label="Save measurements and annotations"
             >
               <Icon name={saveStatus === "saved" ? "checkCircle" : "save"} size={14} />
