@@ -2,7 +2,7 @@
 import io
 import re
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 
 import requests
 from django.conf import settings
@@ -92,8 +92,9 @@ def _extract_body_part(series_entries):
 
 
 def study_date(api, base, tags, series_entries):
-    if tags.get("StudyDate"):
-        return datetime.strptime(tags["StudyDate"], "%Y%m%d").date()
+    parsed = _format_dicom_date(tags.get("StudyDate"))
+    if parsed:
+        return date.fromisoformat(parsed)
 
     # De-identified studies can omit StudyDate while keeping dates on the slices.
     for entry in series_entries:
@@ -107,8 +108,9 @@ def study_date(api, base, tags, series_entries):
         response.raise_for_status()
         instance_tags = response.json()
         for key in ("AcquisitionDate", "SeriesDate", "ContentDate"):
-            if instance_tags.get(key):
-                return datetime.strptime(instance_tags[key], "%Y%m%d").date()
+            parsed = _format_dicom_date(instance_tags.get(key))
+            if parsed:
+                return date.fromisoformat(parsed)
 
     if series_entries:
         return timezone.localdate()
@@ -220,10 +222,8 @@ def sync_studies(patient, user):
                 continue
             matches.append(_fetch_study_payload(api, base, item))
 
-    studies = []
-    for study_uid, fields, series in matches:
-        studies.append(_upsert_study(study_uid, fields, series, patient, user))
-    return studies
+    with transaction.atomic():
+        return [_upsert_study(study_uid, fields, series, patient, user) for study_uid, fields, series in matches]
 
 
 def list_orthanc_studies():

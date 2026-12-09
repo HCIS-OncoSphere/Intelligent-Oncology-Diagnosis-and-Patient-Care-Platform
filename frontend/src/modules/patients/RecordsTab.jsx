@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { Badge, Msg, Table } from "../../shared/ui.jsx";
+import { PrintPatientRecords } from "../records/PatientSummary.jsx";
 
 const dateTime = (v) => (v ? new Date(v).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "—");
 
@@ -22,7 +23,10 @@ export function RecordsTab({ patientId, chart, error, onReload }) {
     <>
       <div className="pc-section-head">
         <h3>Visit notes &amp; diagnoses ({visits.length})</h3>
-        <Link to={patientId ? `/records?patient=${patientId}` : "/records"} className="hint">Open full Records editor →</Link>
+        <div className="pc-record-actions">
+          <Link to={patientId ? `/records?patient=${patientId}` : "/records"} className="hint">Open full Records editor →</Link>
+          <PrintPatientRecords name={chart.name} mrn={chart.mrn} records={visits} plans={plans} orders={orders} />
+        </div>
       </div>
       <Table
         head={["Visit date", "Doctor", "Notes", "Diagnoses (ICD-10)", "Prescriptions", "Follow-up"]}
