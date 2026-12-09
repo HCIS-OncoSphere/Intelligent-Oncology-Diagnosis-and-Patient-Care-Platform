@@ -5,6 +5,7 @@ from datetime import datetime
 import requests
 from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from .models import ImagingSeries, ImagingStudy, MODALITIES
@@ -46,6 +47,9 @@ def study_date(api, base, tags, series_entries):
         for key in ("AcquisitionDate", "SeriesDate", "ContentDate"):
             if instance_tags.get(key):
                 return datetime.strptime(instance_tags[key], "%Y%m%d").date()
+
+    if series_entries:
+        return timezone.localdate()
 
     raise ValueError("Study and instance dates are missing")
 
