@@ -820,6 +820,6 @@ export default {
   label: "Orthanc Sync",
   description: "Upload DICOM scans straight to Orthanc with automatic patient MRN tagging, or link existing Orthanc studies.",
   order: 51,
-  roles: ["clinical", "admin"],
+  roles: ["clinical"],
   Component: OrthancSync,
 };

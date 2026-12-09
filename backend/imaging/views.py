@@ -19,6 +19,7 @@ from .sync import (
     UploadValidationError,
     auto_sync_matching_studies,
     delete_orthanc_study,
+    fulfill_matching_imaging_order,
     link_orthanc_study,
     list_orthanc_studies,
     sync_studies,
@@ -60,6 +61,8 @@ class StudySerializer(serializers.ModelSerializer):
         study = ImagingStudy.objects.create(uploaded_by=self.context["request"].user, **data)
         for s in series:
             ImagingSeries.objects.create(study=study, **s)
+        if series:
+            fulfill_matching_imaging_order(study)
         return study
 
     def update(self, instance, data):
@@ -104,8 +107,27 @@ class StudyViewSet(viewsets.ModelViewSet):
         patient = Patient.objects.filter(mrn=mrn.strip()).first()
         if patient is None:
             return Response({"detail": "Patient not found."}, status=404)
+        appointment = None
+        raw_appt = request.data.get("appointment")
+        if raw_appt not in (None, ""):
+            try:
+                appt_id = int(raw_appt)
+            except (TypeError, ValueError):
+                return Response({"appointment": ["Must be a valid appointment ID."]}, status=400)
+            appointment = Appointment.objects.filter(pk=appt_id).first()
+            if appointment is None:
+                return Response({"appointment": ["Appointment not found."]}, status=404)
+            if appointment.patient_id != patient.id:
+                return Response({"appointment": ["Appointment does not belong to this patient."]}, status=400)
+        order_id = None
+        raw_order = request.data.get("order_id")
+        if raw_order not in (None, ""):
+            try:
+                order_id = int(raw_order)
+            except (TypeError, ValueError):
+                return Response({"order_id": ["Must be a valid order ID."]}, status=400)
         try:
-            studies = sync_studies(patient, request.user)
+            studies = sync_studies(patient, request.user, appointment=appointment, order_id=order_id)
         except (requests.RequestException, KeyError, ValueError, TypeError):
             return Response({"detail": "Orthanc returned unavailable or incomplete study data."}, status=502)
         if not studies:
@@ -337,6 +359,13 @@ class OrthancUploadView(APIView):
         body_part = str(request.data.get("body_part") or "").strip()
         description = str(request.data.get("description") or "").strip()
         allow_empty = _as_bool(request.data.get("allow_empty", False))
+        order_id = None
+        raw_order = request.data.get("order_id")
+        if raw_order not in (None, ""):
+            try:
+                order_id = int(raw_order)
+            except (TypeError, ValueError):
+                return Response({"order_id": ["Must be a valid order ID."]}, status=400)
 
         try:
             result = upload_dicom_files_to_orthanc(
@@ -347,6 +376,7 @@ class OrthancUploadView(APIView):
                 body_part=body_part,
                 description=description,
                 allow_empty=allow_empty,
+                order_id=order_id,
             )
         except UploadValidationError as exc:
             return Response({"detail": str(exc)}, status=400)

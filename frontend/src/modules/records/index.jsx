@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 import { api } from "../../api.js";
 import { Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
 import {
@@ -35,7 +35,7 @@ function PlanStatusForm({ plan, busy, onUpdate }) {
   </form>;
 }
 
-function Chart({ me, patient, clinician }) {
+export function RecordsChart({ me, patient, clinician, embedded = false, refreshKey = 0, onChanged = null, onOpenStudy = null }) {
   const [data, setData] = useState(null);
   const [message, setMessage] = useState(null);
   const [revision, setRevision] = useState(0);
@@ -46,6 +46,10 @@ function Chart({ me, patient, clinician }) {
   const [imagingItems, setImagingItems] = useState(() => [makeDefaultItem()]);
   const [filter, setFilter] = useState("all");
   const [followUp, setFollowUp] = useState(null);
+  const bump = () => {
+    if (onChanged) onChanged();
+    else setRevision(value => value + 1);
+  };
   useEffect(() => {
     let active = true;
     const query = patient ? "?patient=" + patient : "";
@@ -58,7 +62,7 @@ function Chart({ me, patient, clinician }) {
     })
       .catch(err => { if (active) { setData(null); setMessage({ ok: false, text: errorText(err) }); } });
     return () => { active = false; };
-  }, [me.id, patient, revision]);
+  }, [me.id, patient, revision, refreshKey]);
 
   useEffect(() => {
     if (!clinician) return;
@@ -79,7 +83,7 @@ function Chart({ me, patient, clinician }) {
       }
     });
     return () => { active = false; };
-  }, [patient, clinician, revision]);
+  }, [patient, clinician, revision, refreshKey]);
 
   function submit(path, makeBody, method = "POST") {
     return async event => {
@@ -95,7 +99,7 @@ function Chart({ me, patient, clinician }) {
           if (path === "/orders/") setOrderType("lab");
         }
         setMessage({ ok: true, text: "Saved." });
-        setRevision(value => value + 1);
+        bump();
       } catch (err) { setMessage({ ok: false, text: errorText(err) }); }
       finally { setBusy(false); }
     };
@@ -143,7 +147,7 @@ function Chart({ me, patient, clinician }) {
         setOrderType("lab");
         setMessage({ ok: true, text: "Saved." });
       }
-      setRevision(value => value + 1);
+      bump();
     } catch (err) {
       setMessage({ ok: false, text: errorText(err) });
     } finally {
@@ -165,6 +169,7 @@ function Chart({ me, patient, clinician }) {
         plans: current.plans.map(item => item.id === plan.id ? updated : item),
       } : current);
       setMessage({ ok: true, text: "Saved." });
+      onChanged?.();
     } catch (err) {
       setData(current => current ? {
         ...current,
@@ -208,7 +213,7 @@ function Chart({ me, patient, clinician }) {
 
   return <>
     <Msg m={message} />
-    {data && <p><strong>{data.name}</strong> · {data.mrn}</p>}
+    {data && !embedded && <p><strong>{data.name}</strong> · {data.mrn}</p>}
     {data && <div className="tiles records-summary">
       {[
         ["Visits", records.length],
@@ -307,85 +312,56 @@ function Chart({ me, patient, clinician }) {
           <td>{o.order_type}{o.modality && <small>{o.modality}{o.body_part ? ` · ${o.body_part}` : ""}</small>}</td>
           <td>{o.description || "—"}{o.appointment && <small>Appointment #{o.appointment}</small>}</td>
           <td>{o.status}</td>
-          <td>{o.results.map(r => <p key={r.id}>{r.result_text}</p>)}{clinician && o.status === "ordered" &&
-            <form onSubmit={submit("/orders/" + o.id + "/result/", v => v)}>
-              <Field label="Result" name="result_text" required /><button disabled={busy}>Save result</button></form>}</td></tr>)} />
+          <td>
+            {o.results.map(r => {
+              const match = o.order_type === "imaging" ? /Study #(\d+)/.exec(r.result_text || "") : null;
+              return (
+                <p key={r.id}>
+                  {r.result_text}
+                  {match && onOpenStudy && (
+                    <>
+                      {" "}
+                      <button type="button" className="sm primary" onClick={() => onOpenStudy(Number(match[1]))}>
+                        Open scan
+                      </button>
+                    </>
+                  )}
+                </p>
+              );
+            })}
+            {o.status === "ordered" && o.order_type === "imaging" && (
+              <small className="hint">Awaiting DICOM scan upload</small>
+            )}
+            {clinician && o.status === "ordered" && o.order_type !== "imaging" && (
+              <form onSubmit={submit("/orders/" + o.id + "/result/", v => v)}>
+                <Field label="Lab / clinical result" name="result_text" placeholder="e.g. WBC 6.1 · normal" required />
+                <button disabled={busy}>Save result</button>
+              </form>
+            )}
+          </td>
+        </tr>)} />
     </>}
   </>;
 }
 
-function StaffRecords({ me }) {
-  const [patients, setPatients] = useState(null);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const [query, setQuery] = useState("");
-  const [rawSelectedId, setSelectedId] = useQueryState("patient", "");
-  const selectedId = /^\d+$/.test(rawSelectedId) ? Number(rawSelectedId) : null;
-
-  useEffect(() => {
-    let active = true;
-    setError("");
-    api("/patients/").then(rows => {
-      if (active) setPatients(rows);
-    }).catch(err => {
-      if (active) setError(errorText(err));
-    });
-    return () => { active = false; };
-  }, [attempt]);
-
-  if (selectedId) return <>
-    <button type="button" className="records-back" onClick={() => setSelectedId("")}>
-      &larr; Change patient
-    </button>
-    <Chart key={selectedId} me={me} patient={selectedId} clinician={me.role === "clinical"} />
-  </>;
-
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (patients || []).filter(p => {
-    const identity = [p.name, p.mrn].join(" ").toLowerCase();
-    return words.every(word => identity.includes(word));
-  });
-
-  return <section className="records-directory" aria-labelledby="patient-directory-title">
-    <header>
-      <h2 id="patient-directory-title">Patient directory</h2>
-      <p>Choose a patient to open their medical record.</p>
-    </header>
-
-    <label className="records-directory-search">Find a patient
-      <input type="search" placeholder="Patient name or MRN"
-        value={query} onChange={event => setQuery(event.target.value)} />
-    </label>
-
-    {error ? <div role="alert">
-      <p>{error}</p>
-      <button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button>
-    </div> : patients === null ? <p role="status">Loading patients?</p> : <>
-      <p className="records-match-count" role="status">
-        {matches.length} {matches.length === 1 ? "patient" : "patients"}
-        {words.length > 0 ? " found" : ""}
-      </p>
-      {matches.length ? <ul className="records-patient-list">
-        {matches.map(p => {
-          const name = p.name?.trim() || "Name unavailable";
-          const initials = name.split(/\s+/).slice(0, 2).map(word => word[0]).join("");
-          return <li key={p.id}>
-            <button type="button" onClick={() => setSelectedId(String(p.id))}>
-              <span className="records-initials" aria-hidden="true">{initials}</span>
-              <span className="records-person"><strong>{name}</strong><small>{p.mrn}</small></span>
-              <span className="records-open">Open chart <span aria-hidden="true">&rarr;</span></span>
-            </button>
-          </li>;
-        })}
-      </ul> : <p>{patients.length ? "No matching patients. Try another name or MRN." : "No patients are registered yet."}</p>}
-    </>}
-  </section>;
+function StaffRecordsRedirect() {
+  const [rawSelectedId] = useQueryState("patient", "");
+  const selectedId = /^\d+$/.test(rawSelectedId) ? rawSelectedId : "";
+  return <Navigate to={selectedId ? `/patients/${selectedId}?tab=records` : "/patients"} replace />;
 }
 
 function Records({ me }) {
+  if (me.role !== "patient") return <StaffRecordsRedirect />;
   return <div className="records-page">
-    {me.role === "patient" ? <Chart key={me.id} me={me} clinician={false} /> : <StaffRecords key={me.id} me={me} />}
+    <RecordsChart key={me.id} me={me} clinician={false} />
   </div>;
 }
 
-export default { id: "records", label: "Records", order: 30, roles: ["clinical","admin","patient"], Component: Records };
+export default {
+  id: "records",
+  label: "Records",
+  order: 30,
+  roles: ["clinical", "admin", "patient"],
+  nav: (me) => me.role === "patient",
+  Component: Records,
+};

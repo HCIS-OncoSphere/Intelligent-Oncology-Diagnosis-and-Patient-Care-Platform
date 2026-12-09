@@ -12,7 +12,7 @@ import { AiReportsTab } from "./AiReportsTab.jsx";
 import { AppointmentsTab } from "./AppointmentsTab.jsx";
 import { ImagingTab } from "./ImagingTab.jsx";
 import { InvoicesTab } from "./InvoicesTab.jsx";
-import { RecordsTab } from "./RecordsTab.jsx";
+import { RecordsChart } from "../records/index.jsx";
 import "./patients.css";
 
 const GENDER = { M: "Male", F: "Female", O: "Other" };
@@ -140,7 +140,6 @@ function PatientChart({ me }) {
   const [patientErr, setPatientErr] = useState(null);
 
   const [chart, setChart] = useState(null);
-  const [chartErr, setChartErr] = useState(null);
 
   const [appointments, setAppointments] = useState(null);
   const [apptsErr, setApptsErr] = useState(null);
@@ -157,9 +156,38 @@ function PatientChart({ me }) {
   const [rev, setRev] = useState(0);
   const reload = () => setRev((n) => n + 1);
   const [imagingModal, setImagingModal] = useState(null);
+  const [syncingOrderId, setSyncingOrderId] = useState(null);
   const [actionMsg, setActionMsg] = useState(null);
   const [myDoctorId, setMyDoctorId] = useState(null);
   const canOrder = me.role === "clinical";
+
+  const syncOrderFromOrthanc = async (order) => {
+    if (syncingOrderId != null || !patient?.mrn) return;
+    setSyncingOrderId(order.id);
+    setActionMsg(null);
+    try {
+      const synced = await api("/imaging/studies/sync/", {
+        method: "POST",
+        body: {
+          mrn: patient.mrn,
+          ...(order.appointment ? { appointment: Number(order.appointment) } : {}),
+          order_id: Number(order.id),
+        },
+      });
+      const list = Array.isArray(synced) ? synced : synced ? [synced] : [];
+      const count = list.length;
+      setActionMsg({
+        ok: true,
+        text: `Synced ${count} DICOM ${count === 1 ? "study" : "studies"} from Orthanc · order updated.`,
+      });
+      reload();
+      if (list[0]?.id) openStudyInViewer(list[0].id);
+    } catch (err) {
+      setActionMsg({ ok: false, text: errorText(err) });
+    } finally {
+      setSyncingOrderId(null);
+    }
+  };
 
   useEffect(() => {
     if (!canOrder) { setMyDoctorId(null); return; }
@@ -184,7 +212,7 @@ function PatientChart({ me }) {
     }
     let active = true;
     setPatient(null); setPatientErr(null);
-    setChart(null); setChartErr(null);
+    setChart(null);
     setAppointments(null); setApptsErr(null);
     setStudies(null); setStudiesErr(null);
     setAiReports(null); setCdssAvailable(true);
@@ -196,7 +224,7 @@ function PatientChart({ me }) {
 
     api(`/records/chart/?patient=${patientId}`)
       .then((d) => { if (active) setChart(d); })
-      .catch((e) => { if (active) setChartErr(errorText(e)); });
+      .catch(() => {});
 
     api(`/appointments/?patient=${patientId}`)
       .then((d) => { if (active) setAppointments(Array.isArray(d) ? d : d?.results || []); })
@@ -348,7 +376,20 @@ function PatientChart({ me }) {
         />
       )}
 
-      {tab === "records" && <RecordsTab patientId={patientId} chart={chart} error={chartErr} onReload={reload} />}
+      {tab === "records" && (
+        <div className="records-page">
+          <RecordsChart
+            key={patientId}
+            me={me}
+            patient={Number(patientId)}
+            clinician={canOrder}
+            embedded
+            refreshKey={rev}
+            onChanged={reload}
+            onOpenStudy={isAdmin ? null : openStudyInViewer}
+          />
+        </div>
+      )}
       {tab === "appointments" && (
         <AppointmentsTab
           appointments={appointments}
@@ -359,7 +400,7 @@ function PatientChart({ me }) {
           canOrder={canOrder}
           myDoctorId={myDoctorId}
           onOpenStudy={isAdmin ? null : openStudyInViewer}
-          onOrderImaging={(appt) => { setActionMsg(null); setImagingModal({ appointment: appt }); }}
+          onOrderImaging={canOrder ? (appt) => { setActionMsg(null); setImagingModal({ appointment: appt }); } : null}
           onReload={reload}
         />
       )}
@@ -369,22 +410,8 @@ function PatientChart({ me }) {
           orders={chart?.orders || []}
           error={studiesErr}
           canOpenViewer={!isAdmin}
-          onRegisterForOrder={isAdmin ? (order) => {
-            setActionMsg(null);
-            const linkedAppt = order.appointment
-              ? (appointments || []).find((a) => a.id === order.appointment) || { id: order.appointment, patient: Number(patientId), patient_name: name, patient_mrn: patient?.mrn }
-              : null;
-            setImagingModal({
-              appointment: linkedAppt,
-              orderId: order.id,
-              initialMode: "study",
-              initialValues: {
-                modality: order.modality || "CT",
-                body_part: order.body_part || "",
-                description: order.description || "",
-              },
-            });
-          } : null}
+          onSyncForOrder={canOrder && patient?.mrn ? syncOrderFromOrthanc : null}
+          syncingOrderId={syncingOrderId}
           onReload={reload}
         />
       )}

@@ -112,7 +112,7 @@ export default function App() {
   if (me.must_change_password) return <ForcePassword onDone={setMe} onSignOut={() => setMe(null)} />;
 
   const visible = modules.filter((m) => m.roles.includes(me.role));
-  const tabs = visible.filter((m) => m.nav !== false);
+  const tabs = visible.filter((m) => (typeof m.nav === "function" ? m.nav(me) : m.nav !== false));
   const home = tabs[0] ? `/${tabs[0].id}` : null; // everybody lands on the Home page (order 0)
   const links = tabs.filter((m) => m.id !== "home");
   const hasProfile = visible.some((m) => m.id === "profile");

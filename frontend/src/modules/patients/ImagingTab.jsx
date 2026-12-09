@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
 import { Icon } from "../../shared/Icon.jsx";
 import { Badge, Msg, Table } from "../../shared/ui.jsx";
@@ -7,7 +8,15 @@ const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound"
 const fmtDate = (v) => (v ? new Date(v).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—");
 const hasImages = (study) => (study?.series?.length || 0) > 0;
 
-export function ImagingTab({ studies, orders = [], error, canOpenViewer = true, onRegisterForOrder, onReload }) {
+export function ImagingTab({
+  studies,
+  orders = [],
+  error,
+  canOpenViewer = true,
+  onSyncForOrder = null,
+  syncingOrderId = null,
+  onReload,
+}) {
   const [selectedId, setSelectedId] = useQueryState("study", "", { replace: true });
 
   if (error) {
@@ -31,11 +40,16 @@ export function ImagingTab({ studies, orders = [], error, canOpenViewer = true, 
       {pendingOrders.length > 0 && (
         <section className="card" style={{ marginBottom: 18 }}>
           <div className="pc-section-head">
-            <h3>Pending imaging orders ({pendingOrders.length})</h3>
-            <span className="hint">Ordered from clinical visits · awaiting DICOM upload</span>
+            <div>
+              <h3>Pending imaging orders ({pendingOrders.length})</h3>
+              <span className="hint">Ordered from clinical visits · sync from Orthanc once scanned</span>
+            </div>
+            {onSyncForOrder && (
+              <Link to="/orthanc-sync" className="hint">Need to upload DICOM files? Open Orthanc Sync →</Link>
+            )}
           </div>
           <Table
-            head={["Ordered", "Modality", "Body part", "Indication", "Visit", "Status", ""]}
+            head={["Ordered", "Modality", "Body part", "Indication", "Visit", "Status", ...(onSyncForOrder ? [""] : [])]}
             empty="No pending imaging orders."
             rows={pendingOrders.map((o) => (
               <tr key={o.id}>
@@ -45,13 +59,18 @@ export function ImagingTab({ studies, orders = [], error, canOpenViewer = true, 
                 <td>{o.description || "—"}</td>
                 <td>{o.appointment ? <small>Appt #{o.appointment}</small> : <small>—</small>}</td>
                 <td><Badge s={o.status} /></td>
-                <td>
-                  {onRegisterForOrder && (
-                    <button type="button" className="sm" onClick={() => onRegisterForOrder(o)}>
-                      Upload scan
+                {onSyncForOrder && (
+                  <td>
+                    <button
+                      type="button"
+                      className="sm"
+                      disabled={syncingOrderId != null}
+                      onClick={() => onSyncForOrder(o)}
+                    >
+                      {syncingOrderId === o.id ? "Syncing…" : "Sync from Orthanc"}
                     </button>
-                  )}
-                </td>
+                  </td>
+                )}
               </tr>
             ))}
           />
@@ -63,7 +82,7 @@ export function ImagingTab({ studies, orders = [], error, canOpenViewer = true, 
         <span className="hint">
           {canOpenViewer
             ? "Click any ready study to inspect it in the viewer"
-            : "Study status & upload tracking — clinical DICOM viewing is restricted to doctors"}
+            : "Read-only study status — clinical imaging and DICOM viewing are restricted to doctors"}
         </span>
       </div>
 

@@ -34,7 +34,7 @@ export function OrderImagingDialog({
   onDone,
 }) {
   const ref = useRef(null);
-  const mode = canOrder ? "order" : (initialMode || "study");
+  const mode = initialMode || (canOrder ? "order" : "study");
   const [items, setItems] = useState(() => [makeDefaultItem([], initialValues)]);
   const [studyBodyParts, setStudyBodyParts] = useState(() => parseBodyParts(initialValues?.body_part || ""));
   const [description, setDescription] = useState(initialValues?.description || "");
@@ -54,22 +54,6 @@ export function OrderImagingDialog({
     return () => { if (d.open) d.close(); };
   }, []);
 
-  const markOrderCompleted = async (study) => {
-    if (!orderId || !study) return false;
-    const label = [study.modality, study.body_part].filter(Boolean).join(" ") || "Study";
-    try {
-      await api(`/orders/${orderId}/result/`, {
-        method: "POST",
-        body: {
-          result_text: `DICOM study #${study.id} uploaded (${label}, UID: ${study.orthanc_study_uid})`,
-        },
-      });
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const syncFromOrthanc = async () => {
     if (busy || !patientMrn) return;
     setErr(null);
@@ -77,13 +61,16 @@ export function OrderImagingDialog({
     try {
       const synced = await api("/imaging/studies/sync/", {
         method: "POST",
-        body: { mrn: patientMrn },
+        body: {
+          mrn: patientMrn,
+          ...(appointment?.id ? { appointment: Number(appointment.id) } : {}),
+          ...(orderId ? { order_id: Number(orderId) } : {}),
+        },
       });
       const first = Array.isArray(synced) ? synced[0] : synced;
-      const orderCompleted = await markOrderCompleted(first);
       const count = Array.isArray(synced) ? synced.length : 1;
       onDone?.(
-        `Synced ${count} DICOM ${count === 1 ? "study" : "studies"} from Orthanc${orderCompleted ? " · pending order marked completed" : ""}.`,
+        `Synced ${count} DICOM ${count === 1 ? "study" : "studies"} from Orthanc${orderId ? " · pending order updated" : ""}.`,
         { kind: "study", data: first },
       );
     } catch (x) {
@@ -140,6 +127,7 @@ export function OrderImagingDialog({
         const fd = new FormData();
         fd.append("patient", String(patientId));
         if (appointment?.id) fd.append("appointment", String(appointment.id));
+        if (orderId) fd.append("order_id", String(orderId));
         if (bpText) fd.append("body_part", bpText);
         if (description.trim()) fd.append("description", description.trim());
         for (const f of files) fd.append("files", f);
@@ -154,9 +142,8 @@ export function OrderImagingDialog({
 
         const uploaded = Array.isArray(payload.studies) ? payload.studies[0] : payload;
         const label = [uploaded?.modality || initialValues?.modality, uploaded?.body_part || bpText].filter(Boolean).join(" ") || "Study";
-        const orderCompleted = await markOrderCompleted(uploaded);
         onDone?.(
-          `DICOM scan uploaded (${label})${appointment?.id ? ` and linked to visit #${appointment.id}` : ""}${orderCompleted ? " · pending order marked completed" : ""}.`,
+          `DICOM scan uploaded (${label})${appointment?.id ? ` and linked to visit #${appointment.id}` : ""}${orderId ? " · pending order marked completed" : ""}.`,
           { kind: "study", data: uploaded },
         );
       }

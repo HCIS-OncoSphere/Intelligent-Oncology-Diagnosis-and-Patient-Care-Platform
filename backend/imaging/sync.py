@@ -1,10 +1,12 @@
 """Orthanc <-> OncoSphere study discovery, patient linking, MRN sync, and stamped DICOM upload."""
 import io
 import re
+import uuid
 import zipfile
 from datetime import date, datetime
 
 import requests
+from django.apps import apps
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
@@ -33,6 +35,24 @@ class RegistryConflict(APIException):
 
 class UploadValidationError(ValueError):
     """Raised when uploaded DICOM/ZIP content is invalid or empty."""
+
+
+def _remapped_uid(kind, patient_id, original_uid):
+    """Deterministic DICOM 2.25.<uint128> UID per (patient, original_uid) so chunked uploads merge into one study."""
+    return f"2.25.{uuid.uuid5(uuid.NAMESPACE_OID, f'oncosphere:{kind}:p{patient_id}:{original_uid}').int}"
+
+
+def _study_owned_by_other(study_uid_val, series_uid_val, patient_id, cache=None):
+    key = (study_uid_val, series_uid_val)
+    if cache is not None and key in cache:
+        return cache[key]
+    owned = (
+        ImagingStudy.objects.filter(orthanc_study_uid=study_uid_val).exclude(patient_id=patient_id).exists()
+        or ImagingSeries.objects.filter(orthanc_series_uid=series_uid_val).exclude(study__patient_id=patient_id).exists()
+    )
+    if cache is not None:
+        cache[key] = owned
+    return owned
 
 
 def uid(value):
@@ -137,6 +157,60 @@ def _fetch_study_payload(api, base, item):
     return uid(tags["StudyInstanceUID"]), fields, series
 
 
+def fulfill_matching_imaging_order(study, *, order_id=None):
+    """Mark a matching pending imaging ClinicalOrder completed once real DICOM series exist.
+
+    Also links study.appointment to the matched order's appointment when the study wasn't
+    explicitly linked yet. Returns the fulfilled ClinicalOrder or None.
+    """
+    if not apps.is_installed("records"):
+        return None
+    series_rows = list(study.series.all())
+    if not series_rows:
+        return None
+
+    ClinicalOrder = apps.get_model("records", "ClinicalOrder")
+    OrderResult = apps.get_model("records", "OrderResult")
+
+    pending = ClinicalOrder.objects.filter(
+        patient_id=study.patient_id,
+        order_type="imaging",
+        status="ordered",
+    ).order_by("ordered_at", "id")
+
+    order = None
+    if order_id is not None:
+        order = pending.filter(pk=order_id).first()
+
+    if order is None and study.appointment_id:
+        appt_orders = pending.filter(appointment_id=study.appointment_id)
+        order = appt_orders.filter(modality=study.modality).first() or appt_orders.filter(modality="").first()
+
+    if order is None and study.modality:
+        mod_orders = pending.filter(modality=study.modality)
+        if study.appointment_id:
+            order = mod_orders.filter(appointment_id__isnull=True).first()
+        else:
+            order = mod_orders.first()
+
+    if order is None:
+        return None
+
+    if not study.appointment_id and order.appointment_id:
+        study.appointment_id = order.appointment_id
+        study.save(update_fields=["appointment"])
+
+    total_slices = sum(s.num_instances for s in series_rows)
+    label = " ".join(p for p in (study.modality, study.body_part or order.body_part) if p) or "Imaging"
+    slices_txt = f" · {total_slices} slice{'s' if total_slices != 1 else ''}" if total_slices else ""
+    result_text = f"{label} scan uploaded (Study #{study.id}{slices_txt})"
+
+    OrderResult.objects.create(order=order, result_text=result_text)
+    order.status = ClinicalOrder.Status.COMPLETED
+    order.save(update_fields=["status"])
+    return order
+
+
 def _upsert_study(
     study_uid,
     fields,
@@ -148,6 +222,7 @@ def _upsert_study(
     body_part="",
     description="",
     allow_reassign=False,
+    order_id=None,
 ):
     effective_fields = dict(fields)
     if body_part:
@@ -168,7 +243,7 @@ def _upsert_study(
                 owner = _patient_display_name(study.patient)
                 raise RegistryConflict(
                     f"This study is already linked to {owner} ({study.patient.mrn}). "
-                    "Use Reassign in the Orthanc Study Inbox below to move it to another patient."
+                    "Open Orthanc Sync to reassign it, or upload a new copy for this patient."
                 )
             study.patient = patient
             update_fields.append("patient")
@@ -205,10 +280,12 @@ def _upsert_study(
             if row.num_instances != count or row.modality != kind:
                 row.num_instances, row.modality = count, kind
                 row.save(update_fields=["num_instances", "modality"])
+        if series:
+            fulfill_matching_imaging_order(study, order_id=order_id)
     return study
 
 
-def sync_studies(patient, user):
+def sync_studies(patient, user, *, appointment=None, order_id=None):
     base = settings.ORTHANC_URL.rstrip("/")
     with requests.Session() as api:
         api.auth = (settings.ORTHANC_USER, settings.ORTHANC_PASSWORD)
@@ -222,8 +299,22 @@ def sync_studies(patient, user):
                 continue
             matches.append(_fetch_study_payload(api, base, item))
 
-    with transaction.atomic():
-        return [_upsert_study(study_uid, fields, series, patient, user) for study_uid, fields, series in matches]
+    studies = []
+    last_conflict = None
+    for study_uid, fields, series in matches:
+        try:
+            studies.append(
+                _upsert_study(
+                    study_uid, fields, series, patient, user,
+                    appointment=appointment,
+                    order_id=order_id if not studies else None,
+                )
+            )
+        except RegistryConflict as exc:
+            last_conflict = exc
+    if not studies and last_conflict is not None:
+        raise last_conflict
+    return studies
 
 
 def list_orthanc_studies():
@@ -457,8 +548,8 @@ def _iter_dicom_payloads(uploaded_files):
             yield name, raw
 
 
-def _stamp_dicom_bytes(raw, patient, filename=""):
-    """Verify DICOM payload and stamp PatientID (MRN) and PatientName in memory.
+def _stamp_dicom_bytes(raw, patient, filename="", conflict_cache=None):
+    """Verify DICOM payload, stamp PatientID (MRN) & PatientName, and remap UIDs if owned by another patient.
 
     Returns (bytes_to_send, stamped_ok) or (None, False) if the file is not DICOM.
     Handles both standard Part-10 DICOMs and headerless (no-DICM-preamble) DICOMs.
@@ -485,6 +576,13 @@ def _stamp_dicom_bytes(raw, patient, filename=""):
     if not study_uid_val or not series_uid_val:
         return None, False
 
+    needs_remap = _study_owned_by_other(study_uid_val, series_uid_val, patient.pk, conflict_cache)
+    if needs_remap:
+        sop_uid_val = str(getattr(ds, "SOPInstanceUID", "") or "").strip() or f"{series_uid_val}:{filename}"
+        ds.StudyInstanceUID = _remapped_uid("study", patient.pk, study_uid_val)
+        ds.SeriesInstanceUID = _remapped_uid("series", patient.pk, series_uid_val)
+        ds.SOPInstanceUID = _remapped_uid("sop", patient.pk, sop_uid_val)
+
     dicom_name = _dicom_patient_name(patient)
     if not dicom_name.isascii():
         ds.SpecificCharacterSet = "ISO_IR 192"
@@ -505,12 +603,18 @@ def _stamp_dicom_bytes(raw, patient, filename=""):
         ds.file_meta = meta
         if not getattr(ds, "preamble", None):
             ds.preamble = b"\0" * 128
+    elif needs_remap:
+        ds.file_meta.MediaStorageSOPInstanceUID = ds.SOPInstanceUID
 
     try:
         out = io.BytesIO()
         ds.save_as(out)
         return out.getvalue(), True
     except Exception:
+        if needs_remap:
+            raise RegistryConflict(
+                "This DICOM study belongs to another patient and could not be re-encoded with a new Study UID."
+            )
         # Exotic transfer syntax that pydicom can read but not re-encode: send raw and tag in Orthanc.
         return raw, False
 
@@ -524,6 +628,7 @@ def upload_dicom_files_to_orthanc(
     body_part="",
     description="",
     allow_empty=False,
+    order_id=None,
 ):
     """Stamp uploaded DICOM files with patient MRN/name, push to Orthanc, and link in OncoSphere."""
     base = settings.ORTHANC_URL.rstrip("/")
@@ -533,12 +638,15 @@ def upload_dicom_files_to_orthanc(
     parent_study_ids = []
     seen_studies = set()
     unstamped_studies = set()
+    conflict_cache = {}
 
     with requests.Session() as api:
         api.auth = (settings.ORTHANC_USER, settings.ORTHANC_PASSWORD)
 
         for filename, raw in _iter_dicom_payloads(uploaded_files):
-            payload, stamped_ok = _stamp_dicom_bytes(raw, patient, filename=filename)
+            payload, stamped_ok = _stamp_dicom_bytes(
+                raw, patient, filename=filename, conflict_cache=conflict_cache
+            )
             if payload is None:
                 skipped_files += 1
                 continue
@@ -608,7 +716,7 @@ def upload_dicom_files_to_orthanc(
             payloads.append(_fetch_study_payload(api, base, s_resp.json()))
 
     studies = []
-    for study_uid, fields, series in payloads:
+    for idx, (study_uid, fields, series) in enumerate(payloads):
         studies.append(
             _upsert_study(
                 study_uid,
@@ -619,6 +727,7 @@ def upload_dicom_files_to_orthanc(
                 appointment=appointment,
                 body_part=body_part,
                 description=description,
+                order_id=order_id if idx == 0 else None,
             )
         )
 

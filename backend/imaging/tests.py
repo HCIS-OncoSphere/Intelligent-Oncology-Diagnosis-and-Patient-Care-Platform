@@ -497,3 +497,196 @@ class ImagingTests(BaseCase):
         self.assertEqual(empty_res.status_code, 201)
         self.assertEqual(empty_res.data["uploaded_instances"], 0)
         self.assertEqual(empty_res.data["skipped_files"], 1)
+
+    def test_study_with_series_auto_fulfills_matching_imaging_order_and_links_visit(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from appointments.models import Appointment
+        from imaging.models import ImagingStudy
+        from integration.models import Hl7Message
+        from records.models import ClinicalOrder
+
+        start = timezone.now() + timedelta(days=1)
+        appt = Appointment.objects.create(
+            patient=self.pt1, doctor=self.doctor, booked_by=self.dr,
+            start_time=start, end_time=start + timedelta(minutes=30), reason="Follow-up",
+        )
+        self.as_doctor()
+        ct_order = self.c.post(
+            "/api/orders/",
+            dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging", modality="CT", body_part="Chest"),
+            format="json",
+        ).data["id"]
+        mr_order = self.c.post(
+            "/api/orders/",
+            dict(patient=self.pt1.id, appointment=appt.id, order_type="imaging", modality="MR", body_part="Abdomen"),
+            format="json",
+        ).data["id"]
+
+        # 1. Empty study (0 series) must NOT falsely complete any order
+        self.as_admin()
+        empty = self.c.post(
+            "/api/imaging/studies/",
+            dict(patient=self.pt1.id, appointment=appt.id, orthanc_study_uid="1.2.840.501", modality="CT", body_part="Chest", study_date="2026-12-09"),
+            format="json",
+        )
+        self.assertEqual(empty.status_code, 201)
+        self.assertEqual(ClinicalOrder.objects.get(pk=ct_order).status, "ordered")
+        self.assertEqual(ClinicalOrder.objects.get(pk=mr_order).status, "ordered")
+
+        # 2. Real CT study with series fulfills ONLY the CT order and dispatches HL7 ORU
+        before_oru = Hl7Message.objects.filter(message_type="ORU").count()
+        ct_study = self.c.post(
+            "/api/imaging/studies/",
+            {
+                **self.body("1.2.840.502"),
+                "appointment": appt.id,
+                "modality": "CT",
+                "body_part": "Chest",
+            },
+            format="json",
+        )
+        self.assertEqual(ct_study.status_code, 201)
+        ct_obj = ClinicalOrder.objects.get(pk=ct_order)
+        mr_obj = ClinicalOrder.objects.get(pk=mr_order)
+        self.assertEqual(ct_obj.status, "completed")
+        self.assertEqual(mr_obj.status, "ordered")
+        res_text = ct_obj.results.get().result_text
+        self.assertIn(f"Study #{ct_study.data['id']}", res_text)
+        self.assertIn("120 slices", res_text)
+        self.assertEqual(Hl7Message.objects.filter(message_type="ORU").count(), before_oru + 1)
+
+        # 3. MR study uploaded without explicit appointment matches pending MR order & links its visit
+        mr_study = self.c.post(
+            "/api/imaging/studies/",
+            dict(
+                patient=self.pt1.id,
+                orthanc_study_uid="1.2.840.503",
+                modality="MR",
+                body_part="Abdomen",
+                study_date="2026-12-09",
+                series_in=[dict(orthanc_series_uid="1.2.840.503.1", modality="MR", num_instances=48)],
+            ),
+            format="json",
+        )
+        self.assertEqual(mr_study.status_code, 201)
+        self.assertEqual(ClinicalOrder.objects.get(pk=mr_order).status, "completed")
+        self.assertEqual(ImagingStudy.objects.get(pk=mr_study.data["id"]).appointment_id, appt.id)
+
+    @patch("imaging.sync.requests.Session")
+    def test_upload_same_dicom_for_second_patient_remaps_uids_deterministically_across_chunks(self, session):
+        import io
+        import pydicom
+        from pydicom.dataset import Dataset, FileMetaDataset
+        from pydicom.uid import ExplicitVRLittleEndian
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from imaging.models import ImagingStudy
+
+        def make_dcm(study_uid, series_uid, sop_uid):
+            meta = FileMetaDataset()
+            meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.2"
+            meta.MediaStorageSOPInstanceUID = sop_uid
+            meta.TransferSyntaxUID = ExplicitVRLittleEndian
+            ds = Dataset()
+            ds.file_meta = meta
+            ds.preamble = b"\0" * 128
+            ds.PatientID = "DEMO"
+            ds.StudyInstanceUID = study_uid
+            ds.SeriesInstanceUID = series_uid
+            ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.2"
+            ds.SOPInstanceUID = sop_uid
+            ds.Modality = "CT"
+            ds.StudyDate = "20261209"
+            buf = io.BytesIO()
+            pydicom.dcmwrite(buf, ds)
+            return buf.getvalue()
+
+        # First patient already owns study 1.2.840.777
+        self.as_doctor()
+        self.assertEqual(self.c.post("/api/imaging/studies/", self.body("1.2.840.777"), format="json").status_code, 201)
+
+        sent_datasets = []
+        api = session.return_value.__enter__.return_value
+
+        def fake_post(url, data=None, **kwargs):
+            ds = pydicom.dcmread(io.BytesIO(data))
+            sent_datasets.append(ds)
+            r = Mock(ok=True, status_code=200)
+            r.json.return_value = {"ID": f"inst-{len(sent_datasets)}", "ParentStudy": "remapped-study-oid"}
+            return r
+
+        api.post.side_effect = fake_post
+
+        def fake_get(url, **kwargs):
+            last = sent_datasets[-1]
+            m = Mock()
+            if url.endswith("/series"):
+                m.json.return_value = [{
+                    "MainDicomTags": {"SeriesInstanceUID": str(last.SeriesInstanceUID), "Modality": "CT"},
+                    "Instances": [f"inst-{i + 1}" for i in range(len(sent_datasets))],
+                }]
+            else:
+                m.json.return_value = {
+                    "ID": "remapped-study-oid",
+                    "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
+                    "MainDicomTags": {"StudyInstanceUID": str(last.StudyInstanceUID), "StudyDate": "20261209"},
+                }
+            return m
+
+        api.get.side_effect = fake_get
+
+        # Upload chunk 1 and chunk 2 of the SAME sample study for pt2
+        c1 = SimpleUploadedFile("s1.dcm", make_dcm("1.2.840.777", "1.2.840.777.1", "1.2.840.777.1.1"))
+        c2 = SimpleUploadedFile("s2.dcm", make_dcm("1.2.840.777", "1.2.840.777.1", "1.2.840.777.1.2"))
+        r1 = self.c.post("/api/imaging/orthanc-studies/upload/", {"patient": self.pt2.id, "files": [c1]}, format="multipart")
+        r2 = self.c.post("/api/imaging/orthanc-studies/upload/", {"patient": self.pt2.id, "files": [c2]}, format="multipart")
+        self.assertEqual(r1.status_code, 201, r1.data)
+        self.assertEqual(r2.status_code, 201, r2.data)
+
+        # Both chunks must share the exact same deterministic remapped Study & Series UID (distinct from pt1)
+        ds1, ds2 = sent_datasets
+        self.assertNotEqual(str(ds1.StudyInstanceUID), "1.2.840.777")
+        self.assertEqual(str(ds1.StudyInstanceUID), str(ds2.StudyInstanceUID))
+        self.assertEqual(str(ds1.SeriesInstanceUID), str(ds2.SeriesInstanceUID))
+        self.assertNotEqual(str(ds1.SOPInstanceUID), str(ds2.SOPInstanceUID))
+        self.assertEqual(str(ds1.file_meta.MediaStorageSOPInstanceUID), str(ds1.SOPInstanceUID))
+        self.assertEqual(str(ds1.PatientID), self.pt2.mrn)
+
+        # Both patients now have independent studies in DB
+        self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid="1.2.840.777").patient_id, self.pt1.id)
+        self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid=str(ds1.StudyInstanceUID)).patient_id, self.pt2.id)
+
+    @patch("imaging.sync.requests.Session")
+    def test_sync_skips_conflicting_study_when_other_valid_studies_exist(self, session):
+        from imaging.models import ImagingStudy
+
+        self.as_doctor()
+        self.c.post("/api/imaging/studies/", self.body("1.2.840.601"), format="json")
+
+        api = session.return_value.__enter__.return_value
+        find_resp = Mock()
+        find_resp.json.return_value = [
+            {
+                "ID": "oid-conflict",
+                "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.601", "StudyDate": "20261209"},
+            },
+            {
+                "ID": "oid-valid",
+                "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
+                "MainDicomTags": {"StudyInstanceUID": "1.2.840.602", "StudyDate": "20261209"},
+            },
+        ]
+        api.post.return_value = find_resp
+
+        s1 = Mock()
+        s1.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.601.1", "Modality": "CT"}, "Instances": ["i1"]}]
+        s2 = Mock()
+        s2.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.602.1", "Modality": "MR"}, "Instances": ["i2"]}]
+        api.get.side_effect = [s1, s2]
+
+        res = self.c.post("/api/imaging/studies/sync/", {"mrn": self.pt2.mrn}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([row["orthanc_study_uid"] for row in res.data], ["1.2.840.602"])
+        self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid="1.2.840.601").patient_id, self.pt1.id)
+        self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid="1.2.840.602").patient_id, self.pt2.id)
