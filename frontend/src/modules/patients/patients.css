@@ -809,3 +809,66 @@
     padding-top: 12px;
   }
 }
+
+/* Image enhancement filters (sharpen / smooth / noise reduction) */
+.dv-enhanced .dv-viewport canvas {
+  filter: var(--dv-enhance-filter);
+}
+.dv-enhance-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.dv-enhance-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: 250px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #1a1330;
+  border: 1px solid #362a57;
+  border-radius: 9px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+  color: #ece6f7;
+  font-size: .78rem;
+}
+.dv-enhance-row {
+  display: grid;
+  grid-template-columns: 1fr 90px 28px;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.dv-enhance-row input {
+  width: 100%;
+  margin: 0;
+  accent-color: #8b5cf6;
+}
+.dv-enhance-row b {
+  text-align: right;
+  font-weight: 600;
+  color: #c4b5fd;
+}
+.dv-enhance-reset {
+  height: 28px;
+  font-size: .75rem;
+  border-radius: 7px;
+  background: #221938;
+  color: #ece6f7;
+  border: 1px solid #362a57;
+  cursor: pointer;
+}
+.dv-enhance-reset:disabled {
+  opacity: .5;
+  cursor: default;
+}
+.dv-enhance-panel small {
+  color: #a79bc4;
+  font-size: .7rem;
+}
+.dv-enhance-panel.align-left {
+  right: auto;
+  left: 0;
+}
