@@ -154,6 +154,45 @@ function apply3dView(vp, viewId = "anterior") {
   try { vp.setZoom(0.85); } catch {}
 }
 
+// Display-only image enhancement (spec 1(g)): applied as an SVG filter on the rendered
+// canvas, so pixel values, HU probes and measurements are unchanged. Levels 0 (off) – 3.
+const ENHANCE_FILTERS = [
+  { id: "denoise", label: "Noise reduction" },
+  { id: "smooth", label: "Smoothing" },
+  { id: "sharpen", label: "Sharpening" },
+];
+const NO_ENHANCE = { denoise: 0, smooth: 0, sharpen: 0 };
+
+function sharpenKernel(k) {
+  return `0 ${-k} 0 ${-k} ${1 + 4 * k} ${-k} 0 ${-k} 0`;
+}
+
+function EnhanceFilterDefs({ id, enhance }) {
+  const steps = [];
+  if (enhance.denoise > 0) {
+    // Light Gaussian to suppress speckle, then a mild edge restore so boundaries stay crisp.
+    steps.push(<feGaussianBlur key="dn-blur" stdDeviation={0.45 * enhance.denoise} />);
+    steps.push(
+      <feConvolveMatrix key="dn-edge" order="3" preserveAlpha="true" kernelMatrix={sharpenKernel(0.12 * enhance.denoise)} />
+    );
+  }
+  if (enhance.smooth > 0) {
+    steps.push(<feGaussianBlur key="sm" stdDeviation={0.7 * enhance.smooth} />);
+  }
+  if (enhance.sharpen > 0) {
+    steps.push(
+      <feConvolveMatrix key="sh" order="3" preserveAlpha="true" kernelMatrix={sharpenKernel(0.3 * enhance.sharpen)} />
+    );
+  }
+  return (
+    <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
+      <filter id={id} colorInterpolationFilters="sRGB" x="0" y="0" width="100%" height="100%">
+        {steps.length ? steps : <feOffset dx="0" dy="0" />}
+      </filter>
+    </svg>
+  );
+}
+
 function defaultPresetForModality(modality) {
   if (modality === "MR") {
     return DEFAULT_PRESET_LIST.includes("MR-Default") ? "MR-Default" : DEFAULT_PRESET_LIST[0];
@@ -211,6 +250,11 @@ export function EmbeddedDicomViewer({
   const [stackState, setStackState] = useState({ loading: false, total: 0, index: 0, error: null });
   const [saveStatus, setSaveStatus] = useState("idle");
   const [saveError, setSaveError] = useState(null);
+  const [enhance, setEnhance] = useState(NO_ENHANCE);
+  const [showEnhance, setShowEnhance] = useState(false);
+  const [enhanceAlignLeft, setEnhanceAlignLeft] = useState(false);
+  const enhanceFilterId = `onco-enh-${uid}`;
+  const enhanceOn = enhance.denoise + enhance.smooth + enhance.sharpen > 0;
 
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareStudies, setCompareStudies] = useState([]);
@@ -1092,6 +1136,45 @@ export function EmbeddedDicomViewer({
         )}
 
         <div className="dv-tools">
+          <div className="dv-enhance-wrap">
+            <button
+              type="button"
+              className={`dv-icon-btn${enhanceOn || showEnhance ? " active" : ""}`}
+              onClick={(e) => {
+                // Open toward whichever side has room for the 250px panel.
+                setEnhanceAlignLeft(e.currentTarget.getBoundingClientRect().right < 270);
+                setShowEnhance((v) => !v);
+              }}
+              aria-expanded={showEnhance}
+              title="Image enhancement: sharpening, smoothing, noise reduction"
+              aria-label="Image enhancement filters"
+            >
+              <Icon name="sun" size={15} />
+            </button>
+            {showEnhance && (
+              <div className={`dv-enhance-panel${enhanceAlignLeft ? " align-left" : ""}`} role="group" aria-label="Image enhancement filters">
+                {ENHANCE_FILTERS.map((f) => (
+                  <label key={f.id} className="dv-enhance-row">
+                    <span>{f.label}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={1}
+                      value={enhance[f.id]}
+                      onChange={(e) => setEnhance((prev) => ({ ...prev, [f.id]: Number(e.target.value) }))}
+                      aria-label={`${f.label} strength`}
+                    />
+                    <b>{enhance[f.id] === 0 ? "Off" : enhance[f.id]}</b>
+                  </label>
+                ))}
+                <button type="button" className="dv-enhance-reset" onClick={() => setEnhance(NO_ENHANCE)} disabled={!enhanceOn}>
+                  Reset filters
+                </button>
+                <small>Display only — measurements and HU values are not changed.</small>
+              </div>
+            )}
+          </div>
           {!effectiveReadOnly && !(isCompareChild && syncedViewMode) && (
             <div className="dv-mode-switch" role="group" aria-label="View mode">
               {VIEW_MODES.map((m) => (
@@ -1211,7 +1294,11 @@ export function EmbeddedDicomViewer({
         ) : err ? (
           <div className="dv-status"><Msg m={err} /></div>
         ) : (
-          <div className={`dv-viewport-wrap dv-layout-${viewMode}`}>
+          <div
+            className={`dv-viewport-wrap dv-layout-${viewMode}${enhanceOn ? " dv-enhanced" : ""}`}
+            style={enhanceOn ? { "--dv-enhance-filter": `url(#${enhanceFilterId})` } : undefined}
+          >
+            {enhanceOn && <EnhanceFilterDefs id={enhanceFilterId} enhance={enhance} />}
             {viewMode === "stack" && (
               <div className="dv-pane">
                 <div
