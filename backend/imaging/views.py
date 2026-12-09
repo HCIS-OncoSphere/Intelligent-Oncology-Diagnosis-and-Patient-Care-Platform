@@ -18,6 +18,7 @@ from .models import ImagingSeries, ImagingStudy, StudyAnnotation
 from .sync import (
     UploadValidationError,
     auto_sync_matching_studies,
+    delete_orthanc_study,
     link_orthanc_study,
     list_orthanc_studies,
     sync_studies,
@@ -359,3 +360,21 @@ class OrthancUploadView(APIView):
             },
             status=201,
         )
+
+
+class OrthancStudyDeleteView(APIView):
+    """Permanently delete a study from Orthanc and remove any linked OncoSphere record."""
+    permission_classes = [IsStaffRole]
+
+    def delete(self, request, orthanc_id):
+        try:
+            result = delete_orthanc_study(orthanc_id)
+        except ValueError:
+            return Response({"detail": "Invalid Orthanc study ID."}, status=400)
+        except requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code == 404:
+                return Response({"detail": "Orthanc study not found."}, status=404)
+            return Response({"detail": "Orthanc returned an error while deleting this study."}, status=502)
+        except (requests.RequestException, KeyError, TypeError):
+            return Response({"detail": "Could not reach Orthanc to delete this study."}, status=502)
+        return Response(result)

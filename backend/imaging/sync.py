@@ -548,3 +548,30 @@ def upload_dicom_files_to_orthanc(
         "failed_files": failed_files,
         "studies": studies,
     }
+
+
+def delete_orthanc_study(orthanc_id):
+    """Permanently delete a study from Orthanc and remove any linked OncoSphere record."""
+    oid = _orthanc_id(orthanc_id)
+    base = settings.ORTHANC_URL.rstrip("/")
+    with requests.Session() as api:
+        api.auth = (settings.ORTHANC_USER, settings.ORTHANC_PASSWORD)
+        info = api.get(f"{base}/studies/{oid}", timeout=(5, 30), allow_redirects=False)
+        info.raise_for_status()
+        study_uid = ((info.json().get("MainDicomTags") or {}).get("StudyInstanceUID") or "").strip()
+
+        del_resp = api.delete(f"{base}/studies/{oid}", timeout=(5, 60), allow_redirects=False)
+        del_resp.raise_for_status()
+
+    deleted_db = 0
+    if study_uid:
+        qs = ImagingStudy.objects.filter(orthanc_study_uid=study_uid)
+        deleted_db = qs.count()
+        qs.delete()
+
+    return {
+        "orthanc_id": oid,
+        "study_uid": study_uid,
+        "deleted_from_orthanc": True,
+        "deleted_from_db": deleted_db,
+    }

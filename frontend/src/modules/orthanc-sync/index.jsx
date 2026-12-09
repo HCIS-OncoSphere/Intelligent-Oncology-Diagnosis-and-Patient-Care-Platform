@@ -1,6 +1,7 @@
 // Direct DICOM Upload to Orthanc + Live Orthanc-to-Patient Sync Inbox (Clinical & Admin staff)
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api.js";
+import { ConfirmDialog } from "../../shared/ConfirmDialog.jsx";
 import { Icon } from "../../shared/Icon.jsx";
 import { Msg, Table, errorText, useList } from "../../shared/ui.jsx";
 import "./orthanc-sync.css";
@@ -388,7 +389,7 @@ function UploadToOrthanc({ patients, appointments, canOpen, onUploaded }) {
   );
 }
 
-function OrthancStudyRow({ row, patients, canOpen, onLinked }) {
+function OrthancStudyRow({ row, patients, canOpen, onLinked, onAskDelete }) {
   const isLinked = row.status === "linked";
   const [reassigning, setReassigning] = useState(false);
   const [pickedPatient, setPickedPatient] = useState(() =>
@@ -541,6 +542,15 @@ function OrthancStudyRow({ row, patients, canOpen, onLinked }) {
             >
               Reassign
             </button>
+            <button
+              type="button"
+              className="sm danger"
+              disabled={busy}
+              onClick={() => onAskDelete(row)}
+              title="Permanently delete from Orthanc and OncoSphere"
+            >
+              Delete
+            </button>
           </div>
         ) : (
           <div className="os-actions">
@@ -552,9 +562,19 @@ function OrthancStudyRow({ row, patients, canOpen, onLinked }) {
             >
               {busy ? "Linking…" : isLinked ? "Save" : "Link Patient"}
             </button>
-            {isLinked && (
+            {isLinked ? (
               <button type="button" className="sm ghost" disabled={busy} onClick={() => setReassigning(false)}>
                 Cancel
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="sm danger"
+                disabled={busy}
+                onClick={() => onAskDelete(row)}
+                title="Permanently delete from Orthanc"
+              >
+                Delete
               </button>
             )}
           </div>
@@ -576,6 +596,8 @@ function OrthancSync({ me }) {
   const [search, setSearch] = useState("");
   const [autoSyncing, setAutoSyncing] = useState(false);
   const [banner, setBanner] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const loadOrthanc = useCallback(async () => {
     setLoading(true);
@@ -613,6 +635,24 @@ function OrthancSync({ me }) {
       setBanner({ ok: false, text: errorText(err) });
     } finally {
       setAutoSyncing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setBanner(null);
+    try {
+      await api(`/imaging/orthanc-studies/${deleteTarget.orthanc_id}/`, { method: "DELETE" });
+      const label = deleteTarget.description || deleteTarget.modality || deleteTarget.study_uid;
+      setDeleteTarget(null);
+      await loadOrthanc();
+      setBanner({ ok: true, text: `Deleted "${label}" from Orthanc and OncoSphere.` });
+    } catch (err) {
+      setDeleteTarget(null);
+      setBanner({ ok: false, text: errorText(err) });
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -761,10 +801,23 @@ function OrthancSync({ me }) {
               patients={patients}
               canOpen={canOpen}
               onLinked={loadOrthanc}
+              onAskDelete={setDeleteTarget}
             />
           ))}
         />
       </div>
+
+      {deleteTarget && (
+        <ConfirmDialog
+          icon="trash"
+          tone="danger"
+          title="Delete study from Orthanc?"
+          message={`This permanently removes "${deleteTarget.description || deleteTarget.modality}" (${deleteTarget.num_instances} slice${deleteTarget.num_instances === 1 ? "" : "s"}) from Orthanc${deleteTarget.linked_study ? ` and unlinks it from ${deleteTarget.linked_study.patient_name}` : ""}. This cannot be undone.`}
+          confirmLabel={deleting ? "Deleting…" : "Delete permanently"}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => !deleting && setDeleteTarget(null)}
+        />
+      )}
     </>
   );
 }

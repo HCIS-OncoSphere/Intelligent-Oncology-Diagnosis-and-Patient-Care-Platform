@@ -6,6 +6,7 @@ from .views import (
     OrthancAutoSyncView,
     OrthancLinkView,
     OrthancStudiesView,
+    OrthancStudyDeleteView,
     OrthancUploadView,
     StudyViewSet,
 )
@@ -17,5 +18,6 @@ urlpatterns = router.urls + [
     path("imaging/orthanc-studies/link/", OrthancLinkView.as_view(), name="orthanc-studies-link"),
     path("imaging/orthanc-studies/auto-sync/", OrthancAutoSyncView.as_view(), name="orthanc-studies-auto-sync"),
     path("imaging/orthanc-studies/upload/", OrthancUploadView.as_view(), name="orthanc-studies-upload"),
+    path("imaging/orthanc-studies/<str:orthanc_id>/", OrthancStudyDeleteView.as_view(), name="orthanc-studies-delete"),
     re_path(r"^imaging/dicom-web(?:/(?P<subpath>.*))?$", DicomWebProxyView.as_view(), name="dicomweb-proxy"),
 ]

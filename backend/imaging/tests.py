@@ -410,3 +410,30 @@ class ImagingTests(BaseCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.data["synced_count"], 1)
         self.assertEqual(res.data["studies"][0]["patient"], self.pt1.id)
+
+    @patch("imaging.sync.requests.Session")
+    def test_delete_orthanc_study_removes_from_orthanc_and_db(self, session):
+        from imaging.models import ImagingStudy
+
+        self.as_doctor()
+        self.c.post("/api/imaging/studies/", self.body("1.2.840.900"), format="json")
+        self.assertTrue(ImagingStudy.objects.filter(orthanc_study_uid="1.2.840.900").exists())
+
+        # Patient forbidden
+        self.as_p1()
+        self.assertEqual(self.c.delete("/api/imaging/orthanc-studies/abcd-1234/").status_code, 403)
+        session.assert_not_called()
+
+        api = session.return_value.__enter__.return_value
+        info_resp = Mock()
+        info_resp.json.return_value = {"ID": "abcd-1234", "MainDicomTags": {"StudyInstanceUID": "1.2.840.900"}}
+        api.get.return_value = info_resp
+        api.delete.return_value = Mock(status_code=200)
+
+        self.as_doctor()
+        res = self.c.delete("/api/imaging/orthanc-studies/abcd-1234/")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res.data["deleted_from_orthanc"])
+        self.assertEqual(res.data["deleted_from_db"], 1)
+        api.delete.assert_called_once()
+        self.assertFalse(ImagingStudy.objects.filter(orthanc_study_uid="1.2.840.900").exists())

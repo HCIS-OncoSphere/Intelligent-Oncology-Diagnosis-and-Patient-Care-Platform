@@ -210,7 +210,10 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: .76rem;
   color: var(--muted);
-  word-break: break-all;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .os-link-controls {
@@ -277,10 +280,17 @@
 }
 
 .os-actions {
-  display: flex;
+  display: inline-flex;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
+  white-space: nowrap;
+}
+
+.os-actions button {
+  margin: 0;
+  white-space: nowrap;
+  flex: none;
 }
 
 .os-offline {
