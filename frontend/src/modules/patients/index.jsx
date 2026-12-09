@@ -131,8 +131,10 @@ function PatientDirectory() {
 function PatientChart({ me }) {
   const { patientId } = useParams();
   const [, setSearchParams] = useSearchParams();
+  const isAdmin = me.role === "admin";
+  const visibleTabs = isAdmin ? TABS.filter((t) => t.id !== "ai") : TABS;
   const [rawTab, setTab] = useQueryState("tab", "records");
-  const tab = TABS.some((t) => t.id === rawTab) ? rawTab : "records";
+  const tab = visibleTabs.some((t) => t.id === rawTab) ? rawTab : "records";
 
   const [patient, setPatient] = useState(null);
   const [patientErr, setPatientErr] = useState(null);
@@ -208,21 +210,25 @@ function PatientChart({ me }) {
       .then((d) => { if (active) setInvoices(Array.isArray(d) ? d : d?.results || []); })
       .catch((e) => { if (active) setInvoicesErr(errorText(e)); });
 
-    // CDSS backend app is being developed in parallel; degrade gracefully on 404
-    api(`/cdss/reports/?patient=${patientId}`)
-      .then((d) => {
-        if (!active) return;
-        setCdssAvailable(true);
-        setAiReports(Array.isArray(d) ? d : d?.results || []);
-      })
-      .catch(() => {
-        if (!active) return;
-        setCdssAvailable(false);
-        setAiReports([]);
-      });
+    if (!isAdmin) {
+      // CDSS backend app is clinician-only in the chart; degrade gracefully on 404
+      api(`/cdss/reports/?patient=${patientId}`)
+        .then((d) => {
+          if (!active) return;
+          setCdssAvailable(true);
+          setAiReports(Array.isArray(d) ? d : d?.results || []);
+        })
+        .catch(() => {
+          if (!active) return;
+          setCdssAvailable(false);
+          setAiReports([]);
+        });
+    } else {
+      setAiReports([]);
+    }
 
     return () => { active = false; };
-  }, [patientId, validId, rev]);
+  }, [patientId, validId, isAdmin, rev]);
 
   const openStudyInViewer = (studyId) => {
     setSearchParams((cur) => {
@@ -304,7 +310,7 @@ function PatientChart({ me }) {
       )}
 
       <nav className="pc-tabs" role="tablist" aria-label="Patient chart sections">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.id}
             type="button"
@@ -335,7 +341,7 @@ function PatientChart({ me }) {
             setImagingModal(null);
             setActionMsg({ ok: true, text });
             reload();
-            if (payload?.kind === "study" && payload.data?.id && tab === "imaging") {
+            if (!isAdmin && payload?.kind === "study" && payload.data?.id && tab === "imaging") {
               openStudyInViewer(payload.data.id);
             }
           }}
@@ -349,10 +355,10 @@ function PatientChart({ me }) {
           studies={studies || []}
           orders={chart?.orders || []}
           error={apptsErr}
-          isAdmin={me.role === "admin"}
+          isAdmin={isAdmin}
           canOrder={canOrder}
           myDoctorId={myDoctorId}
-          onOpenStudy={openStudyInViewer}
+          onOpenStudy={isAdmin ? null : openStudyInViewer}
           onOrderImaging={(appt) => { setActionMsg(null); setImagingModal({ appointment: appt }); }}
           onReload={reload}
         />
@@ -362,7 +368,8 @@ function PatientChart({ me }) {
           studies={studies}
           orders={chart?.orders || []}
           error={studiesErr}
-          onRegisterForOrder={me.role === "admin" ? (order) => {
+          canOpenViewer={!isAdmin}
+          onRegisterForOrder={isAdmin ? (order) => {
             setActionMsg(null);
             const linkedAppt = order.appointment
               ? (appointments || []).find((a) => a.id === order.appointment) || { id: order.appointment, patient: Number(patientId), patient_name: name, patient_mrn: patient?.mrn }
@@ -381,7 +388,7 @@ function PatientChart({ me }) {
           onReload={reload}
         />
       )}
-      {tab === "ai" && (
+      {!isAdmin && tab === "ai" && (
         <AiReportsTab
           reports={aiReports}
           studies={studies || []}

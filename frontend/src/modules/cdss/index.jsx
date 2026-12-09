@@ -217,7 +217,7 @@ function SlicePreviewViewer({ report, studyObj, activeSlice, onSelectSlice }) {
   );
 }
 
-export function ReportDetail({ report, studies, onReviewed }) {
+export function ReportDetail({ report, studies, onReviewed, canReview = true }) {
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState(report.summary || "");
   const [comment, setComment] = useState("");
@@ -380,7 +380,7 @@ export function ReportDetail({ report, studies, onReviewed }) {
           })}
         />
 
-        {pending && (
+        {pending && canReview && (
           <div className="cdss-review-box">
             <h4 style={{ margin: "0 0 8px" }}>Clinician Review</h4>
             {editing && (
@@ -604,10 +604,12 @@ function ModelsTab({ isAdmin, models, reloadModels, statusInfo }) {
 }
 
 function Cdss({ me }) {
-  const [tab, setTab] = useQueryState("tab", "reports");
+  const isAdmin = me.role === "admin";
+  const [rawTab, setTab] = useQueryState("tab", isAdmin ? "models" : "reports");
+  const tab = isAdmin ? "models" : (rawTab === "models" ? "models" : "reports");
   const [statusFilter, setStatusFilter] = useQueryState("status", "all", { replace: true });
   const [reports, reloadReports] = useList("/cdss/reports/");
-  const [studies] = useList("/imaging/studies/");
+  const [studies] = useList(isAdmin ? "/imaging/studies/?patient=0" : "/imaging/studies/");
   const [models, reloadModels] = useList("/cdss/models/");
   const [statusInfo, setStatusInfo] = useState(null);
 
@@ -683,17 +685,25 @@ function Cdss({ me }) {
       </div>
 
       <div className="segmented">
-        <button type="button" className={tab === "reports" ? "active" : ""} onClick={() => setTab("reports")}>
-          AI Analysis &amp; Review
-        </button>
+        {!isAdmin && (
+          <button type="button" className={tab === "reports" ? "active" : ""} onClick={() => setTab("reports")}>
+            AI Analysis &amp; Review
+          </button>
+        )}
         <button type="button" className={tab === "models" ? "active" : ""} onClick={() => setTab("models")}>
           Model Registry ({models.length})
         </button>
       </div>
 
+      {isAdmin && (
+        <p className="hint" style={{ marginTop: -8, marginBottom: 14 }}>
+          Administrators manage the AI model registry and pipeline configuration. Clinical scan analysis and AI report sign-off are restricted to doctors.
+        </p>
+      )}
+
       {tab === "models" ? (
         <ModelsTab
-          isAdmin={me.role === "admin"}
+          isAdmin={isAdmin}
           models={models}
           reloadModels={reloadModels}
           statusInfo={statusInfo}

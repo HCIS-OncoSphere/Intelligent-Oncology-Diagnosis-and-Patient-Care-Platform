@@ -109,9 +109,15 @@ export function AppointmentsTab({
               <td>
                 <div className="pc-visit-imaging">
                   {linkedStudies.map((s) => (
-                    <button key={`st-${s.id}`} type="button" className="sm primary" onClick={() => onOpenStudy?.(s.id)}>
-                      View {s.modality}
-                    </button>
+                    onOpenStudy ? (
+                      <button key={`st-${s.id}`} type="button" className="sm primary" onClick={() => onOpenStudy(s.id)}>
+                        View {s.modality}
+                      </button>
+                    ) : (
+                      <span key={`st-${s.id}`} className="pc-pill primary">
+                        {s.modality}{s.body_part ? ` · ${s.body_part}` : ""}
+                      </span>
+                    )
                   ))}
                   {linkedOrders.map((o) => {
                     const label = [o.modality, o.body_part].filter(Boolean).join(" ") || o.description || "Imaging";

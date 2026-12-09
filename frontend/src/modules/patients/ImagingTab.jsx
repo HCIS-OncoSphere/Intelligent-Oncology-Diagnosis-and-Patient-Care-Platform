@@ -7,7 +7,7 @@ const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound"
 const fmtDate = (v) => (v ? new Date(v).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—");
 const hasImages = (study) => (study?.series?.length || 0) > 0;
 
-export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, onReload }) {
+export function ImagingTab({ studies, orders = [], error, canOpenViewer = true, onRegisterForOrder, onReload }) {
   const [selectedId, setSelectedId] = useQueryState("study", "", { replace: true });
 
   if (error) {
@@ -59,23 +59,27 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
       )}
 
       <div className="pc-section-head">
-        <h3>Imaging studies &amp; embedded DICOM viewer ({studies.length})</h3>
-        <span className="hint">Click any ready study to inspect it in the viewer</span>
+        <h3>{canOpenViewer ? `Imaging studies & embedded DICOM viewer (${studies.length})` : `Imaging studies (${studies.length})`}</h3>
+        <span className="hint">
+          {canOpenViewer
+            ? "Click any ready study to inspect it in the viewer"
+            : "Study status & upload tracking — clinical DICOM viewing is restricted to doctors"}
+        </span>
       </div>
 
-      <div className="pc-imaging-layout">
+      <div className={canOpenViewer ? "pc-imaging-layout" : undefined}>
         <div>
           <Table
-            head={["Date", "Modality", "Body part", "Status", "Visit", ""]}
+            head={["Date", "Modality", "Body part", "Status", "Visit", ...(canOpenViewer ? [""] : [])]}
             empty="No imaging studies registered for this patient yet."
             rows={studies.map((s) => {
-              const isSelected = activeStudy?.id === s.id;
+              const isSelected = canOpenViewer && activeStudy?.id === s.id;
               const ready = hasImages(s);
               return (
                 <tr
                   key={s.id}
-                  className={`pc-study-row${isSelected ? " pc-study-row-active" : ""}`}
-                  onClick={() => setSelectedId(String(s.id))}
+                  className={canOpenViewer ? `pc-study-row${isSelected ? " pc-study-row-active" : ""}` : undefined}
+                  onClick={canOpenViewer ? () => setSelectedId(String(s.id)) : undefined}
                 >
                   <td><strong>{s.study_date}</strong></td>
                   <td><span className="pc-pill primary">{MODALITY[s.modality] || s.modality}</span></td>
@@ -91,22 +95,24 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
                     )}
                   </td>
                   <td>{s.appointment ? <small>Appt #{s.appointment}</small> : <small>—</small>}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className={isSelected && ready ? "primary sm" : "sm"}
-                      onClick={(e) => { e.stopPropagation(); setSelectedId(String(s.id)); }}
-                    >
-                      {ready ? (isSelected ? "Viewing" : "Open") : "Details"}
-                    </button>
-                  </td>
+                  {canOpenViewer && (
+                    <td>
+                      <button
+                        type="button"
+                        className={isSelected && ready ? "primary sm" : "sm"}
+                        onClick={(e) => { e.stopPropagation(); setSelectedId(String(s.id)); }}
+                      >
+                        {ready ? (isSelected ? "Viewing" : "Open") : "Details"}
+                      </button>
+                    </td>
+                  )}
                 </tr>
               );
             })}
           />
         </div>
 
-        {activeStudy && !hasImages(activeStudy) ? (
+        {canOpenViewer && (activeStudy && !hasImages(activeStudy) ? (
           <div className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", textAlign: "center", minHeight: 320, gap: 10 }}>
             <Icon name="image" size={34} />
             <h3 style={{ margin: 0 }}>
@@ -122,7 +128,7 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
           </div>
         ) : (
           <EmbeddedDicomViewer study={activeStudy} readOnly={false} />
-        )}
+        ))}
       </div>
     </>
   );

@@ -56,6 +56,6 @@ export default {
   nav: false,
   hero: false,
   chrome: false,
-  roles: ["patient", "clinical", "admin"],
+  roles: ["patient", "clinical"],
   Component: FullTabViewer,
 };
