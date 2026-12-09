@@ -85,7 +85,7 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
                   </td>
                   <td>
                     {ready ? (
-                      <span className="pc-pill ok">Ready · {s.series.length}</span>
+                      <span className="pc-pill ok">Ready</span>
                     ) : (
                       <span className="pc-pill warn">Awaiting scan</span>
                     )}

@@ -136,7 +136,7 @@ function Imaging({ me }) {
               <td>{s.body_part || "—"}</td>
               <td>
                 {ready ? (
-                  <span className="pc-pill ok">Ready · {s.series.length}</span>
+                  <span className="pc-pill ok">Ready</span>
                 ) : (
                   <span className="pc-pill warn">Awaiting scan</span>
                 )}
