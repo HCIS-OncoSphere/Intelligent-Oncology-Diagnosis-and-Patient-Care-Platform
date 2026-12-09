@@ -25,6 +25,7 @@ import {
   Enums as ToolsEnums,
   EraserTool,
   LengthTool,
+  OrientationMarkerTool,
   PanTool,
   PlanarRotateTool,
   ProbeTool,
@@ -93,6 +94,25 @@ const PLANE_COLORS = {
   coronal: "#4ade80",
   sagittal: "#fb923c",
 };
+
+// Camera directions in DICOM patient space (LPS). viewPlaneNormal points from the
+// focal point toward the camera, so "anterior" puts the camera in front of the patient.
+const VIEWS_3D = [
+  { id: "anterior", label: "A", title: "Anterior view (front)", viewPlaneNormal: [0, -1, 0], viewUp: [0, 0, 1] },
+  { id: "posterior", label: "P", title: "Posterior view (back)", viewPlaneNormal: [0, 1, 0], viewUp: [0, 0, 1] },
+  { id: "left", label: "L", title: "Left lateral view", viewPlaneNormal: [1, 0, 0], viewUp: [0, 0, 1] },
+  { id: "right", label: "R", title: "Right lateral view", viewPlaneNormal: [-1, 0, 0], viewUp: [0, 0, 1] },
+  { id: "superior", label: "S", title: "Superior view (from head)", viewPlaneNormal: [0, 0, 1], viewUp: [0, -1, 0] },
+  { id: "inferior", label: "I", title: "Inferior view (from feet)", viewPlaneNormal: [0, 0, -1], viewUp: [0, -1, 0] },
+];
+
+function apply3dView(vp, viewId = "anterior") {
+  const view = VIEWS_3D.find((v) => v.id === viewId) || VIEWS_3D[0];
+  vp.setCamera({ viewPlaneNormal: view.viewPlaneNormal, viewUp: view.viewUp });
+  vp.resetCamera();
+  // resetCamera fits the volume edge-to-edge; leave a margin so the whole body is visible.
+  try { vp.setZoom(0.85); } catch {}
+}
 
 function defaultPresetForModality(modality) {
   if (modality === "MR") {
@@ -476,6 +496,7 @@ export function EmbeddedDicomViewer({
             element: vol3dRef.current,
             defaultOptions: {
               background: [0.04, 0.03, 0.07],
+              orientation: Enums.OrientationAxis.CORONAL,
             },
           });
           targetViewportIds.push(vol3dVpId);
@@ -486,6 +507,9 @@ export function EmbeddedDicomViewer({
             tg3d.addTool(TrackballRotateTool.toolName);
             tg3d.addTool(PanTool.toolName);
             tg3d.addTool(ZoomTool.toolName);
+            tg3d.addTool(OrientationMarkerTool.toolName, {
+              overlayMarkerType: OrientationMarkerTool.OVERLAY_MARKER_TYPES.ANNOTATED_CUBE,
+            });
             tg3d.setToolActive(TrackballRotateTool.toolName, {
               bindings: [{ mouseButton: ToolsEnums.MouseBindings.Primary }],
             });
@@ -493,7 +517,10 @@ export function EmbeddedDicomViewer({
               bindings: [{ mouseButton: ToolsEnums.MouseBindings.Auxiliary }],
             });
             tg3d.setToolActive(ZoomTool.toolName, {
-              bindings: [{ mouseButton: ToolsEnums.MouseBindings.Secondary }],
+              bindings: [
+                { mouseButton: ToolsEnums.MouseBindings.Secondary },
+                { mouseButton: ToolsEnums.MouseBindings.Wheel },
+              ],
             });
           }
           tg3d.addViewport(vol3dVpId, engineId);
@@ -526,10 +553,18 @@ export function EmbeddedDicomViewer({
             try {
               vp.setProperties({ preset: volumePreset });
             } catch {}
+            apply3dView(vp, "anterior");
+            continue;
           }
           vp.resetCamera();
         }
         engine.renderViewports(targetViewportIds);
+        // The orientation cube needs the 3D actor in place, so enable it after the volume is set.
+        if (has3d) {
+          try {
+            ToolGroupManager.getToolGroup(vol3dTgId)?.setToolEnabled(OrientationMarkerTool.toolName);
+          } catch {}
+        }
         const axialIdx = axialVp?.getCurrentImageIdIndex?.() ?? 0;
         const axialTotal = axialVp?.getNumberOfSlices?.() || imageIds.length;
         axialEl?.addEventListener(Enums.Events.VOLUME_NEW_IMAGE, onVolumeNewImage);
@@ -835,15 +870,24 @@ export function EmbeddedDicomViewer({
     const engine = engineRef.current;
     if (!engine) return;
     for (const vp of engine.getViewports()) {
-      vp.resetCamera();
       vp.resetProperties();
       if (vp.id === vol3dVpId) {
         try {
           vp.setProperties({ preset: volumePreset });
         } catch {}
+        apply3dView(vp, "anterior");
+      } else {
+        vp.resetCamera();
       }
       vp.render();
     }
+  };
+
+  const set3dView = (viewId) => {
+    const vp = engineRef.current?.getViewport(vol3dVpId);
+    if (!vp) return;
+    apply3dView(vp, viewId);
+    vp.render();
   };
 
   const goToSlice = (idx) => {
@@ -983,6 +1027,22 @@ export function EmbeddedDicomViewer({
                   <option key={name} value={name}>{name}</option>
                 ))}
               </select>
+            )}
+            {has3d && (
+              <div className="dv-view3d-group" role="group" aria-label="3D camera view">
+                {VIEWS_3D.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className="dv-icon-btn dv-view3d-btn"
+                    title={v.title}
+                    aria-label={v.title}
+                    onClick={() => set3dView(v.id)}
+                  >
+                    {v.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}

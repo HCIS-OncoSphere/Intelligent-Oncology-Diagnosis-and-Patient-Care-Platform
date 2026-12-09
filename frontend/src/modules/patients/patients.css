@@ -452,6 +452,15 @@
   width: auto;
   margin: 0;
 }
+.dv-view3d-group {
+  display: inline-flex;
+  gap: 2px;
+}
+.dv-view3d-btn {
+  font-size: .72rem;
+  font-weight: 700;
+  min-width: 26px;
+}
 .dv-series {
   display: flex;
   flex-wrap: wrap;
