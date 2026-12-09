@@ -60,7 +60,7 @@ function Appointments({ me }) {
   const startMove = (a) => { setMoving(a); setMsg({}); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const pay = (b) => setPaying({ id: b.invoice, number: b.number, total: b.total, paid: b.paid });
   const orderImaging = staff ? (a) => { setOrderingFor(a); setMsg({}); } : null;
-  const props = { doctors, doctor, setDoctor, staff, desk, canOrder, ask, onMove: startMove, onPay: pay, onOrderImaging: orderImaging, version };
+  const props = { doctors, doctor, setDoctor, myDoctorId: own?.id ?? null, staff, desk, canOrder, ask, onMove: startMove, onPay: pay, onOrderImaging: orderImaging, version };
 
   return (
     <>

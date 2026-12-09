@@ -1,9 +1,11 @@
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
+import { Icon } from "../../shared/Icon.jsx";
 import { Badge, Msg, Table } from "../../shared/ui.jsx";
 import { useQueryState } from "../../shared/url.js";
 
 const MODALITY = { CT: "CT", MR: "MRI", PT: "PET", CR: "X-ray", US: "Ultrasound", OT: "Other" };
 const fmtDate = (v) => (v ? new Date(v).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : "—");
+const hasImages = (study) => (study?.series?.length || 0) > 0;
 
 export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, onReload }) {
   const [selectedId, setSelectedId] = useQueryState("study", "", { replace: true });
@@ -19,10 +21,10 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
   if (!studies) return <p className="hint">Loading imaging studies…</p>;
 
   const pendingOrders = orders.filter((o) => o.order_type === "imaging" && o.status === "ordered");
+  const defaultStudy = studies.find(hasImages) || studies[0] || null;
   const activeStudy =
     (selectedId && studies.find((s) => String(s.id) === String(selectedId))) ||
-    studies[0] ||
-    null;
+    defaultStudy;
 
   return (
     <>
@@ -46,7 +48,7 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
                 <td>
                   {onRegisterForOrder && (
                     <button type="button" className="sm" onClick={() => onRegisterForOrder(o)}>
-                      Register scan
+                      Upload scan
                     </button>
                   )}
                 </td>
@@ -58,16 +60,17 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
 
       <div className="pc-section-head">
         <h3>Imaging studies &amp; embedded DICOM viewer ({studies.length})</h3>
-        <span className="hint">Click any study to inspect it in the viewer</span>
+        <span className="hint">Click any ready study to inspect it in the viewer</span>
       </div>
 
       <div className="pc-imaging-layout">
         <div>
           <Table
-            head={["Date", "Modality", "Body part", "Series", "Visit", ""]}
+            head={["Date", "Modality", "Body part", "Status", "Visit", ""]}
             empty="No imaging studies registered for this patient yet."
             rows={studies.map((s) => {
               const isSelected = activeStudy?.id === s.id;
+              const ready = hasImages(s);
               return (
                 <tr
                   key={s.id}
@@ -80,15 +83,21 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
                     {s.body_part || "—"}
                     {s.description && <div><small>{s.description}</small></div>}
                   </td>
-                  <td>{s.series?.length || 0}</td>
+                  <td>
+                    {ready ? (
+                      <span className="pc-pill ok">Ready · {s.series.length}</span>
+                    ) : (
+                      <span className="pc-pill warn">Awaiting scan</span>
+                    )}
+                  </td>
                   <td>{s.appointment ? <small>Appt #{s.appointment}</small> : <small>—</small>}</td>
                   <td>
                     <button
                       type="button"
-                      className={isSelected ? "primary sm" : "sm"}
+                      className={isSelected && ready ? "primary sm" : "sm"}
                       onClick={(e) => { e.stopPropagation(); setSelectedId(String(s.id)); }}
                     >
-                      {isSelected ? "Viewing" : "Open"}
+                      {ready ? (isSelected ? "Viewing" : "Open") : "Details"}
                     </button>
                   </td>
                 </tr>
@@ -97,7 +106,23 @@ export function ImagingTab({ studies, orders = [], error, onRegisterForOrder, on
           />
         </div>
 
-        <EmbeddedDicomViewer study={activeStudy} readOnly={false} />
+        {activeStudy && !hasImages(activeStudy) ? (
+          <div className="card" style={{ display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", textAlign: "center", minHeight: 320, gap: 10 }}>
+            <Icon name="image" size={34} />
+            <h3 style={{ margin: 0 }}>
+              {MODALITY[activeStudy.modality] || activeStudy.modality}
+              {activeStudy.body_part ? ` · ${activeStudy.body_part}` : ""} ({activeStudy.study_date})
+            </h3>
+            <p style={{ margin: 0, maxWidth: 420 }}>
+              <strong>Scan images have not been uploaded yet.</strong>
+            </p>
+            <p className="hint" style={{ margin: 0, maxWidth: 420 }}>
+              Once the imaging team uploads the DICOM files or syncs this study from the scanner, the interactive viewer will open here automatically.
+            </p>
+          </div>
+        ) : (
+          <EmbeddedDicomViewer study={activeStudy} readOnly={false} />
+        )}
       </div>
     </>
   );

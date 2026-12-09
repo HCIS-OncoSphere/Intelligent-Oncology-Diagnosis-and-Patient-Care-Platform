@@ -156,7 +156,21 @@ function PatientChart({ me }) {
   const reload = () => setRev((n) => n + 1);
   const [imagingModal, setImagingModal] = useState(null);
   const [actionMsg, setActionMsg] = useState(null);
+  const [myDoctorId, setMyDoctorId] = useState(null);
   const canOrder = me.role === "clinical";
+
+  useEffect(() => {
+    if (!canOrder) { setMyDoctorId(null); return; }
+    let active = true;
+    api("/doctors/")
+      .then((rows) => {
+        if (!active) return;
+        const list = Array.isArray(rows) ? rows : rows?.results || [];
+        setMyDoctorId(list.find((d) => d.is_me)?.id ?? null);
+      })
+      .catch(() => { if (active) setMyDoctorId(null); });
+    return () => { active = false; };
+  }, [canOrder]);
 
   const validId = /^\d+$/.test(patientId || "");
 
@@ -337,6 +351,7 @@ function PatientChart({ me }) {
           error={apptsErr}
           isAdmin={me.role === "admin"}
           canOrder={canOrder}
+          myDoctorId={myDoctorId}
           onOpenStudy={openStudyInViewer}
           onOrderImaging={(appt) => { setActionMsg(null); setImagingModal({ appointment: appt }); }}
           onReload={reload}
@@ -347,7 +362,7 @@ function PatientChart({ me }) {
           studies={studies}
           orders={chart?.orders || []}
           error={studiesErr}
-          onRegisterForOrder={(order) => {
+          onRegisterForOrder={me.role === "admin" ? (order) => {
             setActionMsg(null);
             const linkedAppt = order.appointment
               ? (appointments || []).find((a) => a.id === order.appointment) || { id: order.appointment, patient: Number(patientId), patient_name: name, patient_mrn: patient?.mrn }
@@ -362,7 +377,7 @@ function PatientChart({ me }) {
                 description: order.description || "",
               },
             });
-          }}
+          } : null}
           onReload={reload}
         />
       )}

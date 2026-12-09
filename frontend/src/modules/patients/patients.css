@@ -75,6 +75,14 @@
   background: var(--primary-soft);
   color: var(--primary);
 }
+.pc-pill.ok {
+  background: color-mix(in srgb, #16a34a 14%, transparent);
+  color: #15803d;
+}
+.pc-pill.warn {
+  background: color-mix(in srgb, #d97706 16%, transparent);
+  color: #b45309;
+}
 .pc-patient-foot {
   display: flex;
   align-items: center;
