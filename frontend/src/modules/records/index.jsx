@@ -249,7 +249,7 @@ export function RecordsChart({ me, patient, clinician, embedded = false, refresh
         <Field label="Start date" name="start_date" type="date" required />
         <Field label="End date" name="end_date" type="date" /><button>Save plan</button>
       </form>
-      <form onSubmit={submitOrder}>
+      <form className="records-order-form" onSubmit={submitOrder}>
         <h3>New order</h3>
         <label>Order type
           <select name="order_type" value={orderType} onChange={e => setOrderType(e.target.value)}>

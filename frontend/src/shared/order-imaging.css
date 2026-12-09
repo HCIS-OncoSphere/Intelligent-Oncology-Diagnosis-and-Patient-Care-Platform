@@ -57,7 +57,7 @@ dialog.oi-dialog {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 14px 10px;
+  padding: 12px 14px;
 }
 .oi-item-head {
   display: flex;
@@ -74,13 +74,27 @@ dialog.oi-dialog {
   min-height: 26px;
   padding: 2px 8px;
 }
+.oi-item-grid {
+  display: grid;
+  grid-template-columns: minmax(115px, 0.85fr) minmax(0, 1.65fr);
+  gap: 10px 14px;
+  align-items: start;
+}
 .oi-item-grid label {
-  margin-bottom: 4px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+.oi-item-grid select {
+  width: 100%;
+  min-width: 0;
 }
 .oi-bp-wrap {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 .oi-bp-wrap label {
   margin-bottom: 0;
@@ -132,4 +146,17 @@ dialog.oi-dialog {
 .oi-add-scan {
   justify-self: start;
   margin: 0;
+  padding: 6px 12px;
+  color: var(--primary);
+  background: transparent;
+  border: 1px dashed var(--border);
+}
+.oi-add-scan:hover:not(:disabled) {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+@media (max-width: 520px) {
+  .oi-item-grid {
+    grid-template-columns: 1fr;
+  }
 }

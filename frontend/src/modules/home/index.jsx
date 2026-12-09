@@ -43,7 +43,9 @@ const initials = (n = "") => n.split(" ").filter(Boolean).slice(0, 2).map((w) =>
 
 /** A visit as a list row: date block, who/what, time. */
 const visitItem = (a, who) => ({
-  key: `a${a.id}`, to: "/appointments", date: a.start_time,
+  key: `a${a.id}`,
+  to: who === "doctor" || !a.patient ? "/appointments" : `/patients/${a.patient}`,
+  date: a.start_time,
   title: who === "doctor" ? a.doctor_name : a.patient_name,
   sub: [a.reason, who === "both" ? `with ${a.doctor_name}` : ""].filter(Boolean).join(" · "),
   right: `${dayName(a.start_time)}, ${time(a.start_time)}`,

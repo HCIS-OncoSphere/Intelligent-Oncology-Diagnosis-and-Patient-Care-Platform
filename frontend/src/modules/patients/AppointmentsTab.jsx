@@ -87,7 +87,7 @@ export function AppointmentsTab({
       </div>
 
       <Table
-        head={["Date & time", "Doctor", "Reason", "Status", "Imaging", ...(isAdmin ? ["Bill"] : [])]}
+        head={["Date & time", "Doctor", "Reason", "Status", ...(isAdmin ? ["Bill"] : ["Imaging"])]}
         empty={filter === "all" ? "No appointments for this patient yet." : "No appointments match this filter."}
         rows={filtered.map((a) => {
           const linkedStudies = studiesByAppt[a.id] || [];
@@ -106,34 +106,36 @@ export function AppointmentsTab({
               </td>
               <td>{a.reason || "—"}</td>
               <td><Badge s={a.status} /></td>
-              <td>
-                <div className="pc-visit-imaging">
-                  {linkedStudies.map((s) => (
-                    onOpenStudy ? (
-                      <button key={`st-${s.id}`} type="button" className="sm primary" onClick={() => onOpenStudy(s.id)}>
-                        View {s.modality}
+              {!isAdmin && (
+                <td>
+                  <div className="pc-visit-imaging">
+                    {linkedStudies.map((s) => (
+                      onOpenStudy ? (
+                        <button key={`st-${s.id}`} type="button" className="sm primary" onClick={() => onOpenStudy(s.id)}>
+                          View {s.modality}
+                        </button>
+                      ) : (
+                        <span key={`st-${s.id}`} className="pc-pill primary">
+                          {s.modality}{s.body_part ? ` · ${s.body_part}` : ""}
+                        </span>
+                      )
+                    ))}
+                    {linkedOrders.map((o) => {
+                      const label = [o.modality, o.body_part].filter(Boolean).join(" ") || o.description || "Imaging";
+                      return (
+                        <span key={`ord-${o.id}`} className="pc-pill" title={o.description || label}>
+                          <Badge s={o.status} /> {label}
+                        </span>
+                      );
+                    })}
+                    {canActOnVisit ? (
+                      <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
+                        {canOrder ? "Order imaging" : "Link scan"}
                       </button>
-                    ) : (
-                      <span key={`st-${s.id}`} className="pc-pill primary">
-                        {s.modality}{s.body_part ? ` · ${s.body_part}` : ""}
-                      </span>
-                    )
-                  ))}
-                  {linkedOrders.map((o) => {
-                    const label = [o.modality, o.body_part].filter(Boolean).join(" ") || o.description || "Imaging";
-                    return (
-                      <span key={`ord-${o.id}`} className="pc-pill" title={o.description || label}>
-                        <Badge s={o.status} /> {label}
-                      </span>
-                    );
-                  })}
-                  {canActOnVisit ? (
-                    <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
-                      {canOrder ? "Order imaging" : "Link scan"}
-                    </button>
-                  ) : (!linkedStudies.length && !linkedOrders.length ? <small>—</small> : null)}
-                </div>
-              </td>
+                    ) : (!linkedStudies.length && !linkedOrders.length ? <small>—</small> : null)}
+                  </div>
+                </td>
+              )}
               {isAdmin && (
                 <td>
                   {a.bill ? (

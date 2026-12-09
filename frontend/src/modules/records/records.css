@@ -41,6 +41,17 @@
   grid-column: 1 / -1;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
+.records-page > fieldset > form.records-order-form {
+  grid-template-columns: 1fr;
+  align-items: stretch;
+}
+.records-page > fieldset > form.records-order-form > * {
+  grid-column: 1 / -1;
+}
+.records-page .oi-items {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
 .records-page > fieldset h3,
 .records-page label:has([name="description"]) {
   grid-column: 1 / -1;

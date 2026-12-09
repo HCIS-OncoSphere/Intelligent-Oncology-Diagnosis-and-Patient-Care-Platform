@@ -132,7 +132,7 @@ function PatientChart({ me }) {
   const { patientId } = useParams();
   const [, setSearchParams] = useSearchParams();
   const isAdmin = me.role === "admin";
-  const visibleTabs = isAdmin ? TABS.filter((t) => t.id !== "ai") : TABS;
+  const visibleTabs = isAdmin ? TABS.filter((t) => t.id !== "ai" && t.id !== "imaging") : TABS;
   const [rawTab, setTab] = useQueryState("tab", "records");
   const tab = visibleTabs.some((t) => t.id === rawTab) ? rawTab : "records";
 
@@ -230,9 +230,13 @@ function PatientChart({ me }) {
       .then((d) => { if (active) setAppointments(Array.isArray(d) ? d : d?.results || []); })
       .catch((e) => { if (active) setApptsErr(errorText(e)); });
 
-    api(`/imaging/studies/?patient=${patientId}`)
-      .then((d) => { if (active) setStudies(Array.isArray(d) ? d : d?.results || []); })
-      .catch((e) => { if (active) setStudiesErr(errorText(e)); });
+    if (!isAdmin) {
+      api(`/imaging/studies/?patient=${patientId}`)
+        .then((d) => { if (active) setStudies(Array.isArray(d) ? d : d?.results || []); })
+        .catch((e) => { if (active) setStudiesErr(errorText(e)); });
+    } else {
+      setStudies([]);
+    }
 
     api(`/invoices/?patient=${patientId}`)
       .then((d) => { if (active) setInvoices(Array.isArray(d) ? d : d?.results || []); })
@@ -404,7 +408,7 @@ function PatientChart({ me }) {
           onReload={reload}
         />
       )}
-      {tab === "imaging" && (
+      {!isAdmin && tab === "imaging" && (
         <ImagingTab
           studies={studies}
           orders={chart?.orders || []}

@@ -196,7 +196,7 @@ export function ImagingItemsEditor({ items, onChange, disabled = false }) {
               </button>
             </div>
           )}
-          <div className="grid-2 oi-item-grid">
+          <div className="oi-item-grid">
             <label>
               Modality
               <select

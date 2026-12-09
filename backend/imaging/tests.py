@@ -612,7 +612,7 @@ class ImagingTests(BaseCase):
             ds = pydicom.dcmread(io.BytesIO(data))
             sent_datasets.append(ds)
             r = Mock(ok=True, status_code=200)
-            r.json.return_value = {"ID": f"inst-{len(sent_datasets)}", "ParentStudy": "remapped-study-oid"}
+            r.json.return_value = {"ID": f"inst-{len(sent_datasets)}", "ParentStudy": "deadbeef-0099"}
             return r
 
         api.post.side_effect = fake_post
@@ -627,7 +627,7 @@ class ImagingTests(BaseCase):
                 }]
             else:
                 m.json.return_value = {
-                    "ID": "remapped-study-oid",
+                    "ID": "deadbeef-0099",
                     "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
                     "MainDicomTags": {"StudyInstanceUID": str(last.StudyInstanceUID), "StudyDate": "20261209"},
                 }
@@ -667,12 +667,12 @@ class ImagingTests(BaseCase):
         find_resp = Mock()
         find_resp.json.return_value = [
             {
-                "ID": "oid-conflict",
+                "ID": "cafe-0601",
                 "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
                 "MainDicomTags": {"StudyInstanceUID": "1.2.840.601", "StudyDate": "20261209"},
             },
             {
-                "ID": "oid-valid",
+                "ID": "cafe-0602",
                 "PatientMainDicomTags": {"PatientID": self.pt2.mrn},
                 "MainDicomTags": {"StudyInstanceUID": "1.2.840.602", "StudyDate": "20261209"},
             },
