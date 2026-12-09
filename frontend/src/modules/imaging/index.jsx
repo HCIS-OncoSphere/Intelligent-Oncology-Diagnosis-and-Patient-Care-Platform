@@ -124,25 +124,38 @@ function Imaging({ me }) {
         </div>
       )}
       <Table
-        head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Series", ...(canOpen ? [""] : [])]}
+        head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Status", ...(canOpen ? [""] : [])]}
         empty="No studies yet."
-        rows={rows.map((s) => (
-          <tr key={s.id}>
-            <td>{s.study_date}</td>
-            {staff && <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>}
-            <td>{s.modality}</td><td>{s.body_part}</td><td>{s.series.length}</td>
-            {canOpen && (
+        rows={rows.map((s) => {
+          const ready = (s.series?.length || 0) > 0;
+          return (
+            <tr key={s.id}>
+              <td>{s.study_date}</td>
+              {staff && <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>}
+              <td>{s.modality}</td>
+              <td>{s.body_part || "—"}</td>
               <td>
-                <button
-                  type="button"
-                  onClick={() => window.open(`/dicom-viewer?study=${s.id}`, "_blank", "noopener")}
-                >
-                  Open
-                </button>
+                {ready ? (
+                  <span className="pc-pill ok">Ready · {s.series.length}</span>
+                ) : (
+                  <span className="pc-pill warn">Awaiting scan</span>
+                )}
               </td>
-            )}
-          </tr>
-        ))}
+              {canOpen && (
+                <td>
+                  <button
+                    type="button"
+                    disabled={!ready}
+                    title={ready ? "Open in DICOM viewer" : "Scan images have not been uploaded yet"}
+                    onClick={() => window.open(`/dicom-viewer?study=${s.id}`, "_blank", "noopener")}
+                  >
+                    {ready ? "Open" : "No images"}
+                  </button>
+                </td>
+              )}
+            </tr>
+          );
+        })}
       />
       {staff && (
         <details style={{ marginTop: 12 }}>
