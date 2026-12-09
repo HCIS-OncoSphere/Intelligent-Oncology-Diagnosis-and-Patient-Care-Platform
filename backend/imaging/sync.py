@@ -15,8 +15,12 @@ from .models import ImagingSeries, ImagingStudy, MODALITIES
 
 try:
     import pydicom
+    from pydicom.dataset import FileMetaDataset
+    from pydicom.uid import ExplicitVRLittleEndian, ImplicitVRLittleEndian, generate_uid
 except ImportError:  # pragma: no cover - installed via requirements.txt
     pydicom = None
+    FileMetaDataset = None
+    ExplicitVRLittleEndian = ImplicitVRLittleEndian = generate_uid = None
 
 MAX_ZIP_ENTRIES = 2000
 MAX_ZIP_BYTES = 512 * 1024 * 1024  # 512 MB uncompressed safety cap per upload request
@@ -159,7 +163,11 @@ def _upsert_study(
         update_fields = []
         if study.patient_id != patient.pk:
             if not allow_reassign:
-                raise RegistryConflict()
+                owner = _patient_display_name(study.patient)
+                raise RegistryConflict(
+                    f"This study is already linked to {owner} ({study.patient.mrn}). "
+                    "Use Reassign in the Orthanc Study Inbox below to move it to another patient."
+                )
             study.patient = patient
             update_fields.append("patient")
             if study.appointment_id and (appointment is None or appointment.patient_id != patient.pk):
@@ -449,19 +457,33 @@ def _iter_dicom_payloads(uploaded_files):
             yield name, raw
 
 
-def _stamp_dicom_bytes(raw, patient):
-    """Verify DICOM payload and stamp PatientID (MRN) and PatientName in memory."""
+def _stamp_dicom_bytes(raw, patient, filename=""):
+    """Verify DICOM payload and stamp PatientID (MRN) and PatientName in memory.
+
+    Returns (bytes_to_send, stamped_ok) or (None, False) if the file is not DICOM.
+    Handles both standard Part-10 DICOMs and headerless (no-DICM-preamble) DICOMs.
+    """
     if pydicom is None:
-        # Fallback if pydicom is unavailable: accept files with standard DICM magic header.
-        if len(raw) > 132 and raw[128:132] == b"DICM":
-            return raw
-        return None
+        has_magic = len(raw) > 132 and raw[128:132] == b"DICM"
+        lower = (filename or "").lower()
+        if has_magic or lower.endswith((".dcm", ".dicom", ".ima")):
+            return raw, False
+        return None, False
+
+    ds = None
     try:
         ds = pydicom.dcmread(io.BytesIO(raw), force=False)
     except Exception:
-        return None
-    if not hasattr(ds, "StudyInstanceUID") or not hasattr(ds, "SeriesInstanceUID"):
-        return None
+        # Retry with force=True for real DICOM files that omit the 128-byte DICM preamble.
+        try:
+            ds = pydicom.dcmread(io.BytesIO(raw), force=True)
+        except Exception:
+            return None, False
+
+    study_uid_val = str(getattr(ds, "StudyInstanceUID", "") or "").strip()
+    series_uid_val = str(getattr(ds, "SeriesInstanceUID", "") or "").strip()
+    if not study_uid_val or not series_uid_val:
+        return None, False
 
     dicom_name = _dicom_patient_name(patient)
     if not dicom_name.isascii():
@@ -469,9 +491,28 @@ def _stamp_dicom_bytes(raw, patient):
     ds.PatientID = patient.mrn
     ds.PatientName = dicom_name
 
-    out = io.BytesIO()
-    ds.save_as(out)
-    return out.getvalue()
+    # Ensure Part-10 file meta so pydicom 3.x can always serialize headerless DICOMs cleanly.
+    if getattr(ds, "file_meta", None) is None or not getattr(ds.file_meta, "TransferSyntaxUID", None):
+        meta = getattr(ds, "file_meta", None) or FileMetaDataset()
+        orig_implicit, orig_little = getattr(ds, "original_encoding", (True, True))
+        if orig_implicit is None:
+            orig_implicit = True
+        meta.TransferSyntaxUID = ImplicitVRLittleEndian if orig_implicit else ExplicitVRLittleEndian
+        if not getattr(meta, "MediaStorageSOPClassUID", None) and getattr(ds, "SOPClassUID", None):
+            meta.MediaStorageSOPClassUID = ds.SOPClassUID
+        if not getattr(meta, "MediaStorageSOPInstanceUID", None):
+            meta.MediaStorageSOPInstanceUID = getattr(ds, "SOPInstanceUID", None) or generate_uid()
+        ds.file_meta = meta
+        if not getattr(ds, "preamble", None):
+            ds.preamble = b"\0" * 128
+
+    try:
+        out = io.BytesIO()
+        ds.save_as(out)
+        return out.getvalue(), True
+    except Exception:
+        # Exotic transfer syntax that pydicom can read but not re-encode: send raw and tag in Orthanc.
+        return raw, False
 
 
 def upload_dicom_files_to_orthanc(
@@ -482,6 +523,7 @@ def upload_dicom_files_to_orthanc(
     appointment=None,
     body_part="",
     description="",
+    allow_empty=False,
 ):
     """Stamp uploaded DICOM files with patient MRN/name, push to Orthanc, and link in OncoSphere."""
     base = settings.ORTHANC_URL.rstrip("/")
@@ -490,39 +532,77 @@ def upload_dicom_files_to_orthanc(
     failed_files = []
     parent_study_ids = []
     seen_studies = set()
+    unstamped_studies = set()
 
     with requests.Session() as api:
         api.auth = (settings.ORTHANC_USER, settings.ORTHANC_PASSWORD)
 
         for filename, raw in _iter_dicom_payloads(uploaded_files):
-            stamped = _stamp_dicom_bytes(raw, patient)
-            if stamped is None:
+            payload, stamped_ok = _stamp_dicom_bytes(raw, patient, filename=filename)
+            if payload is None:
                 skipped_files += 1
                 continue
             resp = api.post(
                 f"{base}/instances",
-                data=stamped,
+                data=payload,
                 headers={"Content-Type": "application/dicom"},
                 timeout=(5, 60),
                 allow_redirects=False,
             )
+            if resp.status_code == 400 and not stamped_ok:
+                # Non-DICOM file that slipped past extension heuristic when pydicom wasn't used.
+                skipped_files += 1
+                continue
             if not resp.ok:
                 failed_files.append(filename)
                 continue
             data = resp.json()
             uploaded_instances += 1
             parent_study = data.get("ParentStudy")
-            if parent_study and parent_study not in seen_studies:
-                seen_studies.add(parent_study)
-                parent_study_ids.append(_orthanc_id(parent_study))
+            if parent_study:
+                oid = _orthanc_id(parent_study)
+                if oid not in seen_studies:
+                    seen_studies.add(oid)
+                    parent_study_ids.append(oid)
+                if not stamped_ok:
+                    unstamped_studies.add(oid)
 
         if uploaded_instances == 0:
             if failed_files:
                 raise requests.RequestException("Orthanc rejected all uploaded DICOM instances.")
+            if allow_empty:
+                return {
+                    "uploaded_instances": 0,
+                    "skipped_files": skipped_files,
+                    "failed_files": failed_files,
+                    "studies": [],
+                }
             raise UploadValidationError("No valid DICOM files were found in the upload.")
 
-        payloads = []
+        # If any uploaded study couldn't be stamped in memory (e.g. exotic syntax), tag it in Orthanc.
+        final_study_ids = []
         for oid in parent_study_ids:
+            if oid in unstamped_studies:
+                mod_resp = api.post(
+                    f"{base}/studies/{oid}/modify",
+                    json={
+                        "Replace": {"PatientID": patient.mrn, "PatientName": _dicom_patient_name(patient)},
+                        "Keep": ["StudyInstanceUID", "SeriesInstanceUID", "SOPInstanceUID"],
+                        "Force": True,
+                        "Synchronous": True,
+                    },
+                    timeout=(5, 120),
+                    allow_redirects=False,
+                )
+                if mod_resp.ok and mod_resp.json().get("ID"):
+                    new_oid = _orthanc_id(mod_resp.json()["ID"])
+                    if new_oid != oid:
+                        api.delete(f"{base}/studies/{oid}", timeout=(5, 30), allow_redirects=False)
+                        oid = new_oid
+            final_study_ids.append(oid)
+
+        payloads = []
+        for oid in final_study_ids:
             s_resp = api.get(f"{base}/studies/{oid}", timeout=(5, 30), allow_redirects=False)
             s_resp.raise_for_status()
             payloads.append(_fetch_study_payload(api, base, s_resp.json()))

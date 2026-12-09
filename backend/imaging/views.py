@@ -336,6 +336,7 @@ class OrthancUploadView(APIView):
 
         body_part = str(request.data.get("body_part") or "").strip()
         description = str(request.data.get("description") or "").strip()
+        allow_empty = _as_bool(request.data.get("allow_empty", False))
 
         try:
             result = upload_dicom_files_to_orthanc(
@@ -345,6 +346,7 @@ class OrthancUploadView(APIView):
                 appointment=appointment,
                 body_part=body_part,
                 description=description,
+                allow_empty=allow_empty,
             )
         except UploadValidationError as exc:
             return Response({"detail": str(exc)}, status=400)

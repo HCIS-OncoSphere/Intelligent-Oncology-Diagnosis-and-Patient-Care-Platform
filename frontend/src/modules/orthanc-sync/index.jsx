@@ -7,6 +7,15 @@ import { Msg, Table, errorText, useList } from "../../shared/ui.jsx";
 import "./orthanc-sync.css";
 
 const CHUNK_SIZE = 20;
+const IGNORED_EXTS = /\.(txt|md|csv|tsv|json|xml|html|htm|pdf|png|jpe?g|gif|bmp|webp|svg|ini|log|db|xls|xlsx|doc|docx|py|js|sh|bat)$/i;
+const IGNORED_NAMES = /^(thumbs\.db|\.ds_store|desktop\.ini|license|readme)$/i;
+
+function isLikelyUploadable(file) {
+  const name = (file.name || "").trim();
+  if (!name || name.startsWith(".")) return false;
+  if (IGNORED_NAMES.test(name) || IGNORED_EXTS.test(name)) return false;
+  return file.size > 0;
+}
 
 function formatBytes(bytes) {
   if (!bytes) return "0 B";
@@ -65,8 +74,11 @@ function UploadToOrthanc({ patients, appointments, canOpen, onUploaded }) {
   );
 
   const addFiles = (fileList) => {
-    const incoming = Array.from(fileList || []).filter((f) => f.size > 0);
-    if (!incoming.length) return;
+    const incoming = Array.from(fileList || []).filter(isLikelyUploadable);
+    if (!incoming.length) {
+      setMsg({ ok: false, text: "No DICOM (.dcm) or .zip files found in the selected items." });
+      return;
+    }
     setFiles((prev) => {
       const seen = new Set(prev.map((f) => `${f.webkitRelativePath || f.name}:${f.size}:${f.lastModified}`));
       const next = [...prev];
@@ -130,6 +142,7 @@ function UploadToOrthanc({ patients, appointments, canOpen, onUploaded }) {
       for (const batch of batches) {
         const fd = new FormData();
         fd.append("patient", patientId);
+        if (batches.length > 1) fd.append("allow_empty", "1");
         if (appointmentId) fd.append("appointment", appointmentId);
         if (bodyPart.trim()) fd.append("body_part", bodyPart.trim());
         if (description.trim()) fd.append("description", description.trim());
@@ -146,6 +159,14 @@ function UploadToOrthanc({ patients, appointments, canOpen, onUploaded }) {
         }
         processedFiles += batch.length;
         setProgress({ done: processedFiles, total: files.length });
+      }
+
+      if (uploadedInstances === 0) {
+        setMsg({
+          ok: false,
+          text: `None of the ${files.length} selected files were valid DICOM (.dcm) files. Check that the folder contains DICOM images.`,
+        });
+        return;
       }
 
       const linkedStudies = Array.from(studyMap.values());
@@ -270,9 +291,9 @@ function UploadToOrthanc({ patients, appointments, canOpen, onUploaded }) {
         <div className="os-drop-icon">
           <Icon name="upload" size={22} />
         </div>
-        <strong>Drop DICOM files (`.dcm`) or a `.zip` archive here</strong>
+        <strong>Drop DICOM files (.dcm) or a .zip archive here</strong>
         <p className="hint" style={{ marginTop: 4 }}>
-          Or pick individual slices, a `.zip` archive, or a whole CT/MRI folder (non-DICOM files are skipped automatically).
+          Or pick individual slices, a .zip archive, or a whole CT/MRI folder (non-DICOM files are skipped automatically).
         </p>
 
         <div className="os-drop-actions">
@@ -406,7 +427,7 @@ function OrthancStudyRow({ row, patients, canOpen, onLinked, onAskDelete }) {
     }
   }, [isLinked, row.suggested_patient, pickedPatient]);
 
-  const submitLink = async ({ patientOverride, allowReassign = false, refreshOnly = false } = {}) => {
+  const submitLink = async ({ patientOverride, allowReassign = false } = {}) => {
     const targetPatient = patientOverride || pickedPatient;
     if (!targetPatient) {
       setRowErr("Select a patient first.");
@@ -420,9 +441,9 @@ function OrthancStudyRow({ row, patients, canOpen, onLinked, onAskDelete }) {
         body: {
           orthanc_id: row.orthanc_id,
           patient: Number(targetPatient),
-          body_part: refreshOnly ? "" : bodyPart.trim(),
+          body_part: bodyPart.trim(),
           allow_reassign: allowReassign,
-          update_orthanc_tags: refreshOnly ? false : updateTags,
+          update_orthanc_tags: updateTags,
         },
       });
       setReassigning(false);
@@ -520,15 +541,6 @@ function OrthancStudyRow({ row, patients, canOpen, onLinked, onAskDelete }) {
                 Open
               </button>
             )}
-            <button
-              type="button"
-              className="sm"
-              disabled={busy}
-              title="Refresh series & slice counts from Orthanc"
-              onClick={() => submitLink({ patientOverride: row.linked_study.patient_id, refreshOnly: true })}
-            >
-              {busy ? "Syncing…" : "Refresh"}
-            </button>
             <button
               type="button"
               className="sm ghost"
@@ -684,25 +696,6 @@ function OrthancSync({ me }) {
 
   return (
     <>
-      <div className="tiles">
-        <div className="tile accent">
-          <div className="label">Studies in Orthanc</div>
-          <div className="value">{loading ? "…" : summary.total}</div>
-        </div>
-        <div className="tile">
-          <div className="label">Unlinked (Needs Patient)</div>
-          <div className="value">{loading ? "…" : summary.unlinked}</div>
-        </div>
-        <div className="tile">
-          <div className="label">Linked to Patients</div>
-          <div className="value">{loading ? "…" : summary.linked}</div>
-        </div>
-        <div className="tile">
-          <div className="label">MRN Auto-Matches</div>
-          <div className="value">{loading ? "…" : summary.auto_matchable}</div>
-        </div>
-      </div>
-
       <UploadToOrthanc
         patients={patients}
         appointments={appointments}

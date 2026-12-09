@@ -437,3 +437,63 @@ class ImagingTests(BaseCase):
         self.assertEqual(res.data["deleted_from_db"], 1)
         api.delete.assert_called_once()
         self.assertFalse(ImagingStudy.objects.filter(orthanc_study_uid="1.2.840.900").exists())
+
+    @patch("imaging.sync.requests.Session")
+    def test_orthanc_upload_accepts_headerless_dicom_and_allow_empty_batch(self, session):
+        import io
+        import pydicom
+        from pydicom.dataset import Dataset
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        # Build a DICOM dataset without Part-10 DICM preamble (common in older/TCIA datasets)
+        ds = Dataset()
+        ds.PatientID = "OLD-ID"
+        ds.StudyInstanceUID = "1.2.840.778"
+        ds.SeriesInstanceUID = "1.2.840.778.1"
+        ds.SOPClassUID = "1.2.840.10008.5.1.4.1.1.2"
+        ds.SOPInstanceUID = "1.2.840.778.1.1"
+        ds.Modality = "CT"
+        ds.StudyDate = "20261206"
+        buf = io.BytesIO()
+        pydicom.dcmwrite(buf, ds, implicit_vr=True, little_endian=True)
+        raw_no_preamble = buf.getvalue()
+        self.assertNotEqual(raw_no_preamble[128:132], b"DICM")
+
+        api = session.return_value.__enter__.return_value
+        sent = []
+
+        def fake_post(url, data=None, **kwargs):
+            sent.append(data)
+            r = Mock(ok=True, status_code=200)
+            r.json.return_value = {"ID": "a111-1", "ParentStudy": "deadbeef-0002"}
+            return r
+
+        api.post.side_effect = fake_post
+        s_resp = Mock()
+        s_resp.json.return_value = {
+            "ID": "deadbeef-0002",
+            "PatientMainDicomTags": {"PatientID": self.pt1.mrn},
+            "MainDicomTags": {"StudyInstanceUID": "1.2.840.778", "StudyDate": "20261206"},
+        }
+        ser_resp = Mock()
+        ser_resp.json.return_value = [{"MainDicomTags": {"SeriesInstanceUID": "1.2.840.778.1", "Modality": "CT"}, "Instances": ["a111-1"]}]
+        api.get.side_effect = [s_resp, ser_resp]
+
+        self.as_doctor()
+        f = SimpleUploadedFile("000001.dcm", raw_no_preamble, content_type="application/dicom")
+        res = self.c.post("/api/imaging/orthanc-studies/upload/", {"patient": self.pt1.id, "files": [f]}, format="multipart")
+        self.assertEqual(res.status_code, 201)
+        self.assertEqual(res.data["uploaded_instances"], 1)
+        stamped = pydicom.dcmread(io.BytesIO(sent[0]))
+        self.assertEqual(stamped.PatientID, self.pt1.mrn)
+
+        # allow_empty=1 returns cleanly when a folder chunk happens to contain only non-DICOM files
+        txt = SimpleUploadedFile("notes.txt", b"hello world", content_type="text/plain")
+        empty_res = self.c.post(
+            "/api/imaging/orthanc-studies/upload/",
+            {"patient": self.pt1.id, "allow_empty": "1", "files": [txt]},
+            format="multipart",
+        )
+        self.assertEqual(empty_res.status_code, 201)
+        self.assertEqual(empty_res.data["uploaded_instances"], 0)
+        self.assertEqual(empty_res.data["skipped_files"], 1)
