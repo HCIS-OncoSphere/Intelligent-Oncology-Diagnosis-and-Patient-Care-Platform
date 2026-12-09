@@ -1,6 +1,5 @@
 
 import importlib.util
-import json
 import threading
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from accounts.permissions import IsAdminRole, IsPatientRole, IsStaffRole
 from imaging.models import ImagingStudy
 from records.models import MedicalRecord
 
-from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, FIXTURE_PATH, _libs_ready, resolve_threshold, run_inference
+from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, load_pilot_fixture_for_study, resolve_threshold, run_inference
 from .models import AIFinding, AIModel, AIReport, AIReportReview
 from .preprocessing import find_series_dirs, render_dicom_slice_png
 
@@ -278,8 +277,7 @@ def _study_inference(study, model, threshold, dicom_dir):
         allow_live=bool(verified),
     )
     if result.get("mode") == "monai_pilot_output":
-        source = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
-        if source["study_instance_uid"] != study.orthanc_study_uid:
+        if load_pilot_fixture_for_study(study) is None:
             raise serializers.ValidationError("Live inference is unavailable for this study.")
         result["summary"] = "Saved demo output. " + result["summary"]
     return result

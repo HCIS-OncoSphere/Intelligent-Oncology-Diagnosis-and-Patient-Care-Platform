@@ -1,0 +1,31 @@
+{
+  "patient_id": "LIDC-IDRI-0090",
+  "study_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.823962363630113925122585468962",
+  "series_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.733642690503782454656013446707",
+  "model": {
+    "name": "lung_nodule_ct_detection",
+    "bundle_version": "0.6.9",
+    "trained_on": "LUNA16 (derived from LIDC-IDRI)"
+  },
+  "confidence_threshold": 0.5,
+  "status": "pending_review",
+  "disclaimer": "AI suggestion only. Clinician review required.",
+  "findings": [
+    {
+      "id": 1,
+      "slice_index": 101,
+      "instance_number": 32,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.225781186575418395587006322322",
+      "box_px": {
+        "x": 112.6,
+        "y": 276.8,
+        "w": 8.7,
+        "h": 8.7
+      },
+      "approx_diameter_mm": 6.1,
+      "confidence": 0.994,
+      "label": "nodule",
+      "review_status": "pending"
+    }
+  ]
+}

@@ -285,3 +285,32 @@ class CdssTests(AccountsTestBase):
                     res = self.client.get(f"/api/cdss/reports/{report.pk}/slice-image/")
                     self.assertEqual(res.status_code, 404)
                     render.assert_not_called()
+
+    def test_analyze_supports_all_three_pilot_studies_by_uid(self):
+        self.login_user("dr_salma_test", self.DR_PW)
+        cases = [
+            ("1.3.6.1.4.1.14519.5.2.1.6279.6001.200080981983036698023153287807", "LIDC-IDRI-0033 Chest CT", 4),
+            ("1.3.6.1.4.1.14519.5.2.1.6279.6001.823962363630113925122585468962", "LIDC-IDRI-0090 Chest CT", 1),
+        ]
+        for uid, desc, expected_count in cases:
+            study_id = self.client.post(
+                "/api/imaging/studies/",
+                {
+                    "patient": self.patient_profile_2.id,
+                    "orthanc_study_uid": uid,
+                    "modality": "CT",
+                    "body_part": "Chest",
+                    "description": desc,
+                    "study_date": "2026-11-15",
+                },
+                format="json",
+            ).data["id"]
+            with patch("cdss.inference._libs_ready", return_value=False):
+                rep = self.client.post(
+                    "/api/cdss/reports/analyze/",
+                    {"study": study_id, "async_run": False},
+                    format="json",
+                )
+            self.assertEqual(rep.status_code, 201)
+            self.assertEqual(len(rep.data["findings"]), expected_count)
+            self.assertIn("Saved demo output.", rep.data["summary"])

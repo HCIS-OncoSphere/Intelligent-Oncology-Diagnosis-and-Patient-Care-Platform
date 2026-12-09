@@ -1,0 +1,79 @@
+{
+  "patient_id": "LIDC-IDRI-0033",
+  "study_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.200080981983036698023153287807",
+  "series_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.513023675145166449943177283490",
+  "model": {
+    "name": "lung_nodule_ct_detection",
+    "bundle_version": "0.6.9",
+    "trained_on": "LUNA16 (derived from LIDC-IDRI)"
+  },
+  "confidence_threshold": 0.5,
+  "status": "pending_review",
+  "disclaimer": "AI suggestion only. Clinician review required.",
+  "findings": [
+    {
+      "id": 1,
+      "slice_index": 107,
+      "instance_number": 30,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.239333584771808721335259538867",
+      "box_px": {
+        "x": 374.3,
+        "y": 313.2,
+        "w": 9.8,
+        "h": 9.9
+      },
+      "approx_diameter_mm": 7.7,
+      "confidence": 0.994,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 2,
+      "slice_index": 111,
+      "instance_number": 26,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.542331985733009050997451664505",
+      "box_px": {
+        "x": 176.4,
+        "y": 336.8,
+        "w": 7.7,
+        "h": 7.8
+      },
+      "approx_diameter_mm": 6.1,
+      "confidence": 0.867,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 3,
+      "slice_index": 108,
+      "instance_number": 29,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.136228850845172929596418301175",
+      "box_px": {
+        "x": 390.3,
+        "y": 294.3,
+        "w": 6.2,
+        "h": 6.2
+      },
+      "approx_diameter_mm": 5.0,
+      "confidence": 0.862,
+      "label": "nodule",
+      "review_status": "pending"
+    },
+    {
+      "id": 4,
+      "slice_index": 113,
+      "instance_number": 24,
+      "sop_instance_uid": "1.3.6.1.4.1.14519.5.2.1.6279.6001.201348596492221849613775685413",
+      "box_px": {
+        "x": 315.5,
+        "y": 252.5,
+        "w": 6.0,
+        "h": 6.1
+      },
+      "approx_diameter_mm": 4.8,
+      "confidence": 0.6,
+      "label": "nodule",
+      "review_status": "pending"
+    }
+  ]
+}

@@ -5,8 +5,8 @@ Connects the MONAI `lung_nodule_ct_detection` v0.6.9 RetinaNet bundle to OncoSph
   local DICOM series directory are present, `run_inference` preprocesses the series
   without modifying original DICOM files and executes live MONAI inference.
 - When teammates or CI tests run without the ~167 MB binary weights or local DICOM
-  directories, `run_inference` cleanly falls back to the verified pilot output from
-  `LIDC-IDRI-0229` (`fixtures/sample_lidc_0229_findings.json`) filtered by threshold.
+  directories, `run_inference` cleanly falls back to verified pilot outputs matched by
+  `StudyInstanceUID` (`fixtures/sample_lidc_*_findings.json`) filtered by threshold.
 """
 import importlib.util
 import json
@@ -27,7 +27,8 @@ from .preprocessing import (
     world_boxes_to_findings,
 )
 
-FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "sample_lidc_0229_findings.json"
+FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+FIXTURE_PATH = FIXTURES_DIR / "sample_lidc_0229_findings.json"
 DEFAULT_BUNDLE_DIR = Path(getattr(settings, "CDSS_BUNDLE_DIR", os.getenv("CDSS_BUNDLE_DIR", "D:/onco-ai/models/lung_nodule_ct_detection")))
 DEFAULT_DICOM_ROOT = Path(getattr(settings, "CDSS_DICOM_ROOT", os.getenv("CDSS_DICOM_ROOT", "D:/onco-ai/data/raw/lidc_idri")))
 DEFAULT_THRESHOLD = float(getattr(settings, "CDSS_CONFIDENCE_THRESHOLD", os.getenv("CDSS_CONFIDENCE_THRESHOLD", "0.5")))
@@ -193,9 +194,26 @@ def _run_monai_bundle(dicom_dir, bundle_dir, threshold):
     }
 
 
+def load_pilot_fixture_for_study(study):
+    """Return the parsed pilot findings fixture matching `study.orthanc_study_uid`, or None."""
+    study_uid = (getattr(study, "orthanc_study_uid", "") or "").strip()
+    if not study_uid or not FIXTURES_DIR.exists():
+        return None
+    for path in sorted(FIXTURES_DIR.glob("sample_*_findings.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if data.get("study_instance_uid") == study_uid:
+            return data
+    return None
+
+
 def _run_pilot_fallback(study, model, threshold):
-    """Return verified MONAI v0.6.9 pilot findings (LIDC-IDRI-0229) filtered by threshold."""
-    data = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    """Return verified MONAI v0.6.9 pilot findings matching `study` filtered by threshold."""
+    data = load_pilot_fixture_for_study(study)
+    if data is None:
+        data = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
     img_w, img_h = 512.0, 512.0
     findings = []
     for raw in data.get("findings", []):
