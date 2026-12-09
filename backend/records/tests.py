@@ -144,6 +144,19 @@ class RecordTests(AccountsTestBase):
             start_time=start + timedelta(hours=2), end_time=start + timedelta(hours=2, minutes=30),
             status=Appointment.Status.CANCELLED,
         )
+        no_show_appt = Appointment.objects.create(
+            patient=self.pt1, doctor=self.doctor, booked_by=self.dr,
+            start_time=start + timedelta(hours=3), end_time=start + timedelta(hours=3, minutes=30),
+            status=Appointment.Status.NO_SHOW,
+        )
+        from accounts.models import User
+        from appointments.models import Doctor
+        other_dr_user = User.objects.create_user(username="dr_other_order", password="Password123!", role="clinical")
+        other_doctor = Doctor.objects.create(user=other_dr_user, specialty="Surgery", license_no="LIC-OTHER-ORD")
+        other_doctor_appt = Appointment.objects.create(
+            patient=self.pt1, doctor=other_doctor, booked_by=other_dr_user,
+            start_time=start + timedelta(hours=4), end_time=start + timedelta(hours=4, minutes=30),
+        )
 
         self.client.force_authenticate(self.clinical_user)
         before_orm = Hl7Message.objects.filter(message_type="ORM").count()
@@ -171,13 +184,21 @@ class RecordTests(AccountsTestBase):
         self.assertEqual(chart["orders"][0]["appointment"], appt.id)
         self.assertEqual(chart["orders"][0]["modality"], "CT")
 
-        # Reject wrong patient's appointment, cancelled appointment, invalid modality
+        # Reject wrong patient's appointment, cancelled/no-show appointment, another doctor's appointment, invalid modality
         self.assertEqual(
             self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=other_appt.id, order_type="imaging"), format="json").status_code,
             400,
         )
         self.assertEqual(
             self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=cancelled_appt.id, order_type="imaging"), format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=no_show_appt.id, order_type="imaging"), format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.c.post("/api/orders/", dict(patient=self.pt1.id, appointment=other_doctor_appt.id, order_type="imaging"), format="json").status_code,
             400,
         )
         self.assertEqual(

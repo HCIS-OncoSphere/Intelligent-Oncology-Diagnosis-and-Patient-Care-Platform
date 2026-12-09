@@ -18,7 +18,7 @@ function freeRanges(slots) {
   return out;
 }
 
-export function DayAgenda({ doctors, doctor, setDoctor, desk, canOrder, ask, onMove, onPay, onOrderImaging, version }) {
+export function DayAgenda({ doctors, doctor, setDoctor, myDoctorId, desk, canOrder, ask, onMove, onPay, onOrderImaging, version }) {
   const today = todayYmd();
   const [raw, setDay] = useQueryState("day", today, { replace: true });
   const day = isYmd(raw) ? raw : today;
@@ -76,7 +76,7 @@ export function DayAgenda({ doctors, doctor, setDoctor, desk, canOrder, ask, onM
                 </div>
                 <BillCell a={a} staff desk={desk} onPay={onPay} />
                 <Badge s={a.status} />
-                {onOrderImaging && a.status !== "cancelled" && (
+                {onOrderImaging && a.status !== "cancelled" && a.status !== "no_show" && (!canOrder || (myDoctorId != null && a.doctor === myDoctorId)) && (
                   <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
                     {canOrder ? "Order imaging" : "Link scan"}
                   </button>

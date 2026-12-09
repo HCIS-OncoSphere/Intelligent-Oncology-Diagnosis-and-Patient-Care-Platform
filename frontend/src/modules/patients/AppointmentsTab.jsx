@@ -22,6 +22,7 @@ export function AppointmentsTab({
   error,
   isAdmin,
   canOrder,
+  myDoctorId = null,
   onOpenStudy,
   onOrderImaging,
   onReload,
@@ -50,10 +51,15 @@ export function AppointmentsTab({
       return acc;
     }, {});
 
+  const filterOptions = myDoctorId != null
+    ? [["all", "All"], ["mine", "My visits"], ...FILTERS.slice(1)]
+    : FILTERS;
+
   const now = Date.now();
   const filtered = appointments
     .filter((a) => {
       if (filter === "all") return true;
+      if (filter === "mine") return myDoctorId != null && a.doctor === myDoctorId;
       if (filter === "upcoming") return a.status === "scheduled" && new Date(a.start_time).getTime() >= now;
       return a.status === filter;
     })
@@ -68,7 +74,7 @@ export function AppointmentsTab({
       </div>
 
       <div className="segmented" role="group" aria-label="Filter appointments">
-        {FILTERS.map(([key, label]) => (
+        {filterOptions.map(([key, label]) => (
           <button
             key={key}
             type="button"
@@ -86,13 +92,18 @@ export function AppointmentsTab({
         rows={filtered.map((a) => {
           const linkedStudies = studiesByAppt[a.id] || [];
           const linkedOrders = ordersByAppt[a.id] || [];
+          const isMine = myDoctorId != null && a.doctor === myDoctorId;
+          const canActOnVisit = Boolean(onOrderImaging) && a.status !== "cancelled" && a.status !== "no_show" && (!canOrder || isMine);
           return (
             <tr key={a.id}>
               <td>
                 <strong>{fmtDay(a.start_time)}</strong>
                 <div><small>{fmtTime(a.start_time)}–{fmtTime(a.end_time)}</small></div>
               </td>
-              <td>{a.doctor_name}</td>
+              <td>
+                {a.doctor_name}
+                {isMine && <>{" "}<span className="pc-pill primary">My visit</span></>}
+              </td>
               <td>{a.reason || "—"}</td>
               <td><Badge s={a.status} /></td>
               <td>
@@ -110,7 +121,7 @@ export function AppointmentsTab({
                       </span>
                     );
                   })}
-                  {onOrderImaging && a.status !== "cancelled" ? (
+                  {canActOnVisit ? (
                     <button type="button" className="sm" onClick={() => onOrderImaging(a)}>
                       {canOrder ? "Order imaging" : "Link scan"}
                     </button>

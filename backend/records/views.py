@@ -209,8 +209,12 @@ class OrderSerializer(serializers.ModelSerializer):
         if appointment is not None:
             if patient is not None and appointment.patient_id != patient.id:
                 raise serializers.ValidationError({"appointment": "Appointment does not belong to this patient."})
-            if appointment.status == Appointment.Status.CANCELLED:
-                raise serializers.ValidationError({"appointment": "Cannot place an order on a cancelled appointment."})
+            if appointment.status in (Appointment.Status.CANCELLED, Appointment.Status.NO_SHOW):
+                raise serializers.ValidationError({"appointment": "Cannot place an order on a cancelled or no-show appointment."})
+            request = self.context.get("request")
+            doctor = getattr(getattr(request, "user", None), "doctor", None) if request else None
+            if doctor is not None and appointment.doctor_id != doctor.id:
+                raise serializers.ValidationError({"appointment": "You can only place an order on your own appointments."})
         if "body_part" in d:
             d["body_part"] = (d["body_part"] or "").strip()
         if "description" in d:

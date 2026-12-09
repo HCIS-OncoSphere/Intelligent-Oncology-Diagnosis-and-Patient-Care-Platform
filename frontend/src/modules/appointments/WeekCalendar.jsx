@@ -26,7 +26,7 @@ function layout(list) {
   return out;
 }
 
-function VisitDialog({ a, staff, canOrder, ask, onMove, onOrderImaging, onClose }) {
+function VisitDialog({ a, staff, canOrder, myDoctorId, ask, onMove, onOrderImaging, onClose }) {
   const ref = useRef(null);
   useEffect(() => { ref.current.showModal(); return () => ref.current?.open && ref.current.close(); }, []);
   const act = (fn) => (...args) => { onClose(); fn(...args); };
@@ -41,7 +41,7 @@ function VisitDialog({ a, staff, canOrder, ask, onMove, onOrderImaging, onClose 
         <li><Icon name="activity" /> <Badge s={a.status} /></li>
       </ul>
       <div className="ap-visit-dialog-actions">
-        {onOrderImaging && a.status !== "cancelled" && (
+        {onOrderImaging && a.status !== "cancelled" && a.status !== "no_show" && (!canOrder || (myDoctorId != null && a.doctor === myDoctorId)) && (
           <button type="button" className="sm" onClick={() => { onClose(); onOrderImaging(a); }}>
             {canOrder ? "Order imaging" : "Link scan"}
           </button>
@@ -53,7 +53,7 @@ function VisitDialog({ a, staff, canOrder, ask, onMove, onOrderImaging, onClose 
   );
 }
 
-export function WeekCalendar({ doctors, doctor, setDoctor, staff, canOrder, ask, onMove, onOrderImaging, version }) {
+export function WeekCalendar({ doctors, doctor, setDoctor, myDoctorId, staff, canOrder, ask, onMove, onOrderImaging, version }) {
   const today = todayYmd();
   const [raw, setWeek] = useQueryState("week", mondayOf(today), { replace: true });
   const week = mondayOf(isYmd(raw) ? raw : today);
@@ -135,7 +135,7 @@ export function WeekCalendar({ doctors, doctor, setDoctor, staff, canOrder, ask,
         </div>
       </div>
       {!rows.length && <p className="hint ap-count">No visits this week.</p>}
-      {open && <VisitDialog a={open} staff={staff} canOrder={canOrder} ask={ask} onMove={onMove} onOrderImaging={onOrderImaging} onClose={() => setOpen(null)} />}
+      {open && <VisitDialog a={open} staff={staff} canOrder={canOrder} myDoctorId={myDoctorId} ask={ask} onMove={onMove} onOrderImaging={onOrderImaging} onClose={() => setOpen(null)} />}
     </>
   );
 }

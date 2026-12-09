@@ -34,8 +34,7 @@ export function OrderImagingDialog({
   onDone,
 }) {
   const ref = useRef(null);
-  const defaultMode = initialMode || (canOrder ? "order" : "study");
-  const [mode, setMode] = useState(defaultMode);
+  const mode = canOrder ? "order" : (initialMode || "study");
   const [modality, setModality] = useState(initialValues?.modality || "CT");
   const [bodyPart, setBodyPart] = useState(initialValues?.body_part || "");
   const [description, setDescription] = useState(initialValues?.description || "");
@@ -173,28 +172,7 @@ export function OrderImagingDialog({
         </button>
       </header>
 
-      {canOrder ? (
-        <div className="segmented oi-mode" role="tablist" aria-label="Imaging action">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "order"}
-            className={mode === "order" ? "active" : ""}
-            onClick={() => { setMode("order"); setErr(null); }}
-          >
-            Order imaging
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "study"}
-            className={mode === "study" ? "active" : ""}
-            onClick={() => { setMode("study"); setErr(null); }}
-          >
-            Upload completed scan
-          </button>
-        </div>
-      ) : (
+      {!canOrder && (
         <p className="hint oi-note">
           Clinical doctors place new imaging orders; reception/admin staff can upload DICOM files or sync completed studies from Orthanc.
         </p>
