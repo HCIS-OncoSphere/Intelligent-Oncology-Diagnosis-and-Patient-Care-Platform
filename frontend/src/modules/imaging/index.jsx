@@ -1,137 +1,88 @@
 // Owner: Aliaa (Phase 3). Backend: imaging/
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { api } from "../../api.js";
-import { Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
+import { Msg, Table, errorText } from "../../shared/ui.jsx";
 
-const MODALITIES = [["CT", "CT"], ["MR", "MRI"], ["PT", "PET"], ["CR", "X-ray"], ["US", "Ultrasound"], ["OT", "Other"]];
-const EMPTY = { patient: "", orthanc_study_uid: "", modality: "CT", body_part: "", study_date: "" };
-
-/** Staff only: register a study that is already stored in Orthanc. */
-function RegisterStudy({ onCreated }) {
-  const [patients] = useList("/patients/");
-  const [f, setF] = useState(EMPTY);
-  const [msg, setMsg] = useState(null);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
-
-  const create = async (e) => {
-    e.preventDefault();
-    try {
-      await api("/imaging/studies/", { method: "POST", body: f });
-      setMsg({ ok: true, text: "Study registered." });
-      setF(EMPTY);
-      onCreated();
-    } catch (x) { setMsg({ ok: false, text: errorText(x) }); }
-  };
-
-  return (
-    <form className="card" onSubmit={create}>
-      <h3>Register study</h3>
-      <label>Patient
-        <select value={f.patient} onChange={set("patient")} required>
-          <option value="">Choose a patient…</option>
-          {patients.map((p) => <option key={p.id} value={p.id}>{p.name || "(no name)"} · {p.mrn}</option>)}
-        </select>
-      </label>
-      <Field label="Orthanc study UID" value={f.orthanc_study_uid} onChange={set("orthanc_study_uid")} required />
-      <label>Modality
-        <select value={f.modality} onChange={set("modality")}>
-          {MODALITIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-      </label>
-      <Field label="Body part" value={f.body_part} onChange={set("body_part")} />
-      <Field label="Study date" type="date" value={f.study_date} onChange={set("study_date")} required />
-      <button className="primary">Register</button>
-      <Msg m={msg} />
-    </form>
-  );
-}
-
-function SyncStudies({ onSynced, canOpen = true }) {
-  const [mrn, setMrn] = useState("");
+function Imaging({ me }) {
+  const canOpen = me.role === "clinical";
+  const [patients, setPatients] = useState(null);
+  const [patientsError, setPatientsError] = useState("");
+  const [patientId, setPatientId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState(null);
+  const [error, setError] = useState("");
   const [result, setResult] = useState(null);
+  const patient = patients?.find((row) => String(row.id) === patientId);
 
-  async function sync(event) {
+  useEffect(() => {
+    let active = true;
+    api("/patients/")
+      .then((rows) => { if (active) setPatients(rows); })
+      .catch((err) => { if (active) setPatientsError(errorText(err)); });
+    return () => { active = false; };
+  }, []);
+
+  async function search(event) {
     event.preventDefault();
-    const patientMrn = mrn.trim();
-    if (busy || !patientMrn) return;
+    if (busy || !patient?.mrn) return;
     setBusy(true);
-    setMsg(null);
+    setError("");
     setResult(null);
     try {
-      const studies = await api("/imaging/studies/sync/", { method: "POST", body: { mrn: patientMrn } });
-      await onSynced();
-      setResult({ studies, patientMrn });
-    } catch (error) {
-      setMsg({ ok: false, text: errorText(error) });
+      const studies = await api("/imaging/studies/sync/", {
+        method: "POST",
+        body: { mrn: patient.mrn },
+      });
+      studies.sort((a, b) => b.study_date.localeCompare(a.study_date) || b.id - a.id);
+      setResult({ studies, mrn: patient.mrn });
+    } catch (err) {
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form className="card" onSubmit={sync}>
-      <h3>Sync studies from Orthanc</h3>
-      <Field label="Patient MRN" value={mrn} onChange={(event) => setMrn(event.target.value)} disabled={busy} required />
-      <button className="primary" type="submit" disabled={busy || !mrn.trim()}>
-        {busy ? "Syncing…" : "Sync by MRN"}
-      </button>
-      <Msg m={msg} />
-      {result && (
-        <div role="status">
-          <p>Synced {result.studies.length} {result.studies.length === 1 ? "study" : "studies"} for {result.patientMrn}.</p>
-          <ul>
-            {result.studies.map((study) => (
-              <li key={study.id}>
-                {canOpen ? (
-                  <a href={`/dicom-viewer?study=${study.id}`} target="_blank" rel="noopener noreferrer">
-                    Open {study.description || study.modality} ({study.study_date})
-                  </a>
-                ) : (
-                  <span>
-                    {study.description || study.modality} ({study.study_date})
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </form>
-  );
-}
-
-function Imaging({ me }) {
-  const staff = me.role === "clinical" || me.role === "admin";
-  const canOpen = me.role !== "admin";
-  const [rows, load] = useList("/imaging/studies/");
-
-  return (
     <>
-      {staff && (
-        <div className="card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-          <div>
-            <strong>Upload DICOM scans or sync from Orthanc</strong>
-            <p className="hint" style={{ margin: "4px 0 0" }}>
-              Pick a patient and drop DICOM files or a scan folder — everything is tagged, pushed to Orthanc, and linked automatically with zero manual entry.
-            </p>
-          </div>
-          <Link to="/orthanc-sync" style={{ textDecoration: "none" }}>
-            <button type="button" className="primary">Upload / Orthanc Sync</button>
-          </Link>
-        </div>
-      )}
+      <form className="card" onSubmit={search}>
+        <h3>Find patient studies</h3>
+        <label>Patient
+          <select
+            value={patientId}
+            onChange={(event) => {
+              setPatientId(event.target.value);
+              setResult(null);
+              setError("");
+            }}
+            disabled={busy || !patients}
+            required
+          >
+            <option value="">{!patients && !patientsError ? "Loading patients…" : "Choose a patient…"}</option>
+            {patients?.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.name || "(no name)"} · {row.mrn}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit" className="primary" disabled={busy || !patient?.mrn}>
+          {busy ? "Searching…" : "Search by MRN"}
+        </button>
+        <Msg m={patientsError || error ? { ok: false, text: patientsError || error } : null} />
+        {result && (
+          <p role="status">
+            Found {result.studies.length} {result.studies.length === 1 ? "study" : "studies"} for {result.mrn}.
+          </p>
+        )}
+      </form>
       <Table
-        head={["Date", ...(staff ? ["Patient"] : []), "Modality", "Body part", "Status", ...(canOpen ? [""] : [])]}
-        empty="No studies yet."
-        rows={rows.map((s) => {
-          const ready = (s.series?.length || 0) > 0;
+        head={["Date", "Patient", "Modality", "Body part", "Status", ...(canOpen ? [""] : [])]}
+        empty={busy ? "Searching Orthanc…" : error ? "No search results." : "Choose a patient to search for studies."}
+        rows={(result?.studies || []).map((s) => {
+          const ready = s.series?.some((series) => series.num_instances > 0);
           return (
             <tr key={s.id}>
               <td>{s.study_date}</td>
-              {staff && <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>}
+              <td>{s.patient_name}<br /><small>{s.patient_mrn}</small></td>
               <td>{s.modality}</td>
               <td>{s.body_part || "—"}</td>
               <td>
@@ -157,15 +108,6 @@ function Imaging({ me }) {
           );
         })}
       />
-      {staff && (
-        <details style={{ marginTop: 12 }}>
-          <summary className="hint" style={{ cursor: "pointer", fontWeight: 600, marginBottom: 12 }}>
-            Advanced / Manual tools (Sync by MRN or Register by UID)
-          </summary>
-          <SyncStudies onSynced={load} canOpen={canOpen} />
-          <RegisterStudy onCreated={load} />
-        </details>
-      )}
     </>
   );
 }

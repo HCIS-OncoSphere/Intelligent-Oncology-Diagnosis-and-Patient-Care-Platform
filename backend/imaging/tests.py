@@ -154,7 +154,7 @@ class ImagingTests(BaseCase):
             "MainDicomTags": {"SeriesInstanceUID": "1.2.3.4", "Modality": "CT"},
             "Instances": ["abc-def"],
         }]
-        instance.json.return_value = {"ContentDate": "20250921"}
+        instance.json.return_value = {"AcquisitionDate": "20250231", "ContentDate": "20250921"}
         self.as_doctor()
         response = self.c.post("/api/imaging/studies/sync/", {"mrn": self.pt1.mrn}, format="json")
         self.assertEqual(response.status_code, 200)
