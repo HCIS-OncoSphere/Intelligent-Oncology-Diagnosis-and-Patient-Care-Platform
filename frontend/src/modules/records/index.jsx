@@ -3,6 +3,12 @@ import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
 import { api } from "../../api.js";
 import { Badge, Field, Msg, Table, errorText, useList } from "../../shared/ui.jsx";
+import {
+  ImagingItemsEditor,
+  joinBodyParts,
+  makeDefaultItem,
+  validateImagingItems,
+} from "../../shared/ImagingOrderFields.jsx";
 import { useQueryState } from "../../shared/url.js";
 import { BookingWizard } from "../appointments/BookingWizard.jsx";
 import "./records.css";
@@ -78,6 +84,9 @@ function Chart({ me, patient, clinician }) {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [appointments, setAppointments] = useState(null);
+  const [orderAppointments, setOrderAppointments] = useState([]);
+  const [orderType, setOrderType] = useState("lab");
+  const [imagingItems, setImagingItems] = useState(() => [makeDefaultItem()]);
   const [filter, setFilter] = useState("all");
   const [followUp, setFollowUp] = useState(null);
   useEffect(() => {
@@ -99,12 +108,16 @@ function Chart({ me, patient, clinician }) {
     let active = true;
     api("/doctors/").then(doctors => {
       const doctor = doctors.find(d => d.is_me);
-      return doctor ? api(`/appointments/?patient=${patient}&doctor=${doctor.id}&status=scheduled`) : [];
+      return doctor ? api(`/appointments/?patient=${patient}&doctor=${doctor.id}`) : [];
     }).then(rows => {
-      if (active) setAppointments(rows.filter(a => new Date(a.start_time).getTime() <= Date.now()).reverse());
+      if (!active) return;
+      const now = Date.now();
+      setAppointments(rows.filter(a => a.status === "scheduled" && new Date(a.start_time).getTime() <= now).reverse());
+      setOrderAppointments(rows.filter(a => a.status !== "cancelled" && a.status !== "no_show").reverse());
     }).catch(err => {
       if (active) {
         setAppointments(null);
+        setOrderAppointments([]);
         setMessage({ ok: false, text: `Could not load appointments. ${errorText(err)}` });
       }
     });
@@ -120,12 +133,65 @@ function Chart({ me, patient, clinician }) {
       setBusy(true);
       try {
         await api(path, { method, body: makeBody(values) });
-        if (method === "POST") form.reset();
+        if (method === "POST") {
+          form.reset();
+          if (path === "/orders/") setOrderType("lab");
+        }
         setMessage({ ok: true, text: "Saved." });
         setRevision(value => value + 1);
       } catch (err) { setMessage({ ok: false, text: errorText(err) }); }
       finally { setBusy(false); }
     };
+  }
+  async function submitOrder(event) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const v = Object.fromEntries(new FormData(form));
+    if (orderType === "imaging") {
+      const validationErr = validateImagingItems(imagingItems);
+      if (validationErr) {
+        setMessage({ ok: false, text: validationErr });
+        return;
+      }
+    }
+    setBusy(true);
+    try {
+      if (orderType === "imaging") {
+        const apptId = v.appointment ? Number(v.appointment) : null;
+        const desc = (v.description || "").trim();
+        for (const item of imagingItems) {
+          await api("/orders/", {
+            method: "POST",
+            body: {
+              patient,
+              order_type: "imaging",
+              modality: item.modality,
+              body_part: joinBodyParts(item.bodyParts),
+              appointment: apptId,
+              description: desc,
+            },
+          });
+        }
+        form.reset();
+        setImagingItems([makeDefaultItem()]);
+        setOrderType("lab");
+        setMessage({ ok: true, text: imagingItems.length > 1 ? `Placed ${imagingItems.length} imaging orders.` : "Imaging order placed." });
+      } else {
+        await api("/orders/", {
+          method: "POST",
+          body: { patient, order_type: orderType, description: (v.description || "").trim() },
+        });
+        form.reset();
+        setOrderType("lab");
+        setMessage({ ok: true, text: "Saved." });
+      }
+      setRevision(value => value + 1);
+    } catch (err) {
+      setMessage({ ok: false, text: errorText(err) });
+    } finally {
+      setBusy(false);
+    }
   }
   async function updatePlanStatus(plan, status) {
     if (busy) return;
@@ -221,11 +287,35 @@ function Chart({ me, patient, clinician }) {
         <Field label="Start date" name="start_date" type="date" required />
         <Field label="End date" name="end_date" type="date" /><button>Save plan</button>
       </form>
-      <form onSubmit={submit("/orders/", v => ({ ...v, patient }))}>
-        <h3>New order</h3><label>Order type<select name="order_type">
-          <option value="lab">Lab test</option><option value="imaging">Imaging</option><option value="other">Other</option>
-        </select></label>
-        <Field label="Description" name="description" required /><button>Place order</button>
+      <form onSubmit={submitOrder}>
+        <h3>New order</h3>
+        <label>Order type
+          <select name="order_type" value={orderType} onChange={e => setOrderType(e.target.value)}>
+            <option value="lab">Lab test</option>
+            <option value="imaging">Imaging</option>
+            <option value="other">Other</option>
+          </select>
+        </label>
+        {orderType === "imaging" && <>
+          <ImagingItemsEditor items={imagingItems} onChange={setImagingItems} disabled={busy} />
+          <label className="records-appointment">Linked visit (optional)
+            <select name="appointment" aria-label="Linked visit (optional)" disabled={!orderAppointments.length}>
+              <option value="">{orderAppointments.length ? "No linked visit" : "No eligible visits"}</option>
+              {orderAppointments.map(a => <option key={a.id} value={a.id}>{dateTime(a.start_time)} · {a.reason || "Visit"}</option>)}
+            </select>
+          </label>
+        </>}
+        <Field
+          label={orderType === "imaging" ? "Clinical indication (optional)" : "Description"}
+          name="description"
+          placeholder={orderType === "imaging" ? "e.g. Staging CT chest with contrast" : ""}
+          required={orderType !== "imaging"}
+        />
+        <button>
+          {orderType === "imaging" && imagingItems.length > 1
+            ? `Place ${imagingItems.length} imaging orders`
+            : "Place order"}
+        </button>
       </form>
     </fieldset>}
     {data && <>
@@ -256,7 +346,10 @@ function Chart({ me, patient, clinician }) {
           <td>{clinician ? <PlanStatusForm plan={p} busy={busy} onUpdate={updatePlanStatus} /> : p.status}</td></tr>)} />
       <h3>Orders and results</h3>
       <Table head={["Type","Description","Status","Results"]} rows={orders.map(o =>
-        <tr key={o.id}><td>{o.order_type}</td><td>{o.description}</td><td>{o.status}</td>
+        <tr key={o.id}>
+          <td>{o.order_type}{o.modality && <small>{o.modality}{o.body_part ? ` · ${o.body_part}` : ""}</small>}</td>
+          <td>{o.description || "—"}{o.appointment && <small>Appointment #{o.appointment}</small>}</td>
+          <td>{o.status}</td>
           <td>{o.results.map(r => <p key={r.id}>{r.result_text}</p>)}{clinician && o.status === "ordered" &&
             <form onSubmit={submit("/orders/" + o.id + "/result/", v => v)}>
               <Field label="Result" name="result_text" required /><button disabled={busy}>Save result</button></form>}</td></tr>)} />

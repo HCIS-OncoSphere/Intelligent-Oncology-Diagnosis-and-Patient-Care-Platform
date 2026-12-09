@@ -3,19 +3,19 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
+import {
+  BodyPartPicker,
+  ImagingItemsEditor,
+  MODALITIES,
+  joinBodyParts,
+  makeDefaultItem,
+  parseBodyParts,
+  validateImagingItems,
+} from "./ImagingOrderFields.jsx";
 import { Msg, errorText } from "./ui.jsx";
 import "./order-imaging.css";
 
-export const MODALITIES = [
-  ["CT", "CT"],
-  ["MR", "MRI"],
-  ["PT", "PET"],
-  ["CR", "X-ray"],
-  ["US", "Ultrasound"],
-  ["OT", "Other"],
-];
-
-const QUICK_PARTS = ["Chest", "Abdomen", "Brain", "Pelvis", "Spine", "Breast"];
+export { MODALITIES };
 
 const fmtVisit = (a) => {
   if (!a?.start_time) return null;
@@ -35,8 +35,8 @@ export function OrderImagingDialog({
 }) {
   const ref = useRef(null);
   const mode = canOrder ? "order" : (initialMode || "study");
-  const [modality, setModality] = useState(initialValues?.modality || "CT");
-  const [bodyPart, setBodyPart] = useState(initialValues?.body_part || "");
+  const [items, setItems] = useState(() => [makeDefaultItem([], initialValues)]);
+  const [studyBodyParts, setStudyBodyParts] = useState(() => parseBodyParts(initialValues?.body_part || ""));
   const [description, setDescription] = useState(initialValues?.description || "");
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -98,7 +98,13 @@ export function OrderImagingDialog({
     if (busy || !patientId) return;
     setErr(null);
 
-    if (mode === "study" && files.length === 0) {
+    if (mode === "order") {
+      const validationErr = validateImagingItems(items);
+      if (validationErr) {
+        setErr({ ok: false, text: validationErr });
+        return;
+      }
+    } else if (files.length === 0) {
       setErr({ ok: false, text: "Select at least one DICOM (.dcm) or .zip file to upload, or sync from Orthanc." });
       return;
     }
@@ -106,24 +112,35 @@ export function OrderImagingDialog({
     setBusy(true);
     try {
       if (mode === "order") {
-        const order = await api("/orders/", {
-          method: "POST",
-          body: {
-            patient: Number(patientId),
-            appointment: appointment?.id ? Number(appointment.id) : null,
-            order_type: "imaging",
-            modality,
-            body_part: bodyPart.trim(),
-            description: description.trim(),
-          },
-        });
-        const label = [order.modality, order.body_part].filter(Boolean).join(" ") || order.description || "Imaging";
-        onDone?.(`Imaging ordered (${label})${appointment?.id ? ` for visit #${appointment.id}` : ""}.`, { kind: "order", data: order });
+        const created = [];
+        for (const item of items) {
+          const order = await api("/orders/", {
+            method: "POST",
+            body: {
+              patient: Number(patientId),
+              appointment: appointment?.id ? Number(appointment.id) : null,
+              order_type: "imaging",
+              modality: item.modality,
+              body_part: joinBodyParts(item.bodyParts),
+              description: description.trim(),
+            },
+          });
+          created.push(order);
+        }
+        const labels = created
+          .map((o) => [o.modality, o.body_part].filter(Boolean).join(" ") || o.description || "Imaging")
+          .join(", ");
+        const prefix = created.length === 1 ? "Imaging ordered" : `${created.length} imaging orders placed`;
+        onDone?.(
+          `${prefix} (${labels})${appointment?.id ? ` for visit #${appointment.id}` : ""}.`,
+          { kind: "order", data: created[0], all: created },
+        );
       } else {
+        const bpText = joinBodyParts(studyBodyParts);
         const fd = new FormData();
         fd.append("patient", String(patientId));
         if (appointment?.id) fd.append("appointment", String(appointment.id));
-        if (bodyPart.trim()) fd.append("body_part", bodyPart.trim());
+        if (bpText) fd.append("body_part", bpText);
         if (description.trim()) fd.append("description", description.trim());
         for (const f of files) fd.append("files", f);
 
@@ -136,7 +153,7 @@ export function OrderImagingDialog({
         if (!res.ok) throw payload;
 
         const uploaded = Array.isArray(payload.studies) ? payload.studies[0] : payload;
-        const label = [uploaded?.modality || modality, uploaded?.body_part || bodyPart].filter(Boolean).join(" ") || "Study";
+        const label = [uploaded?.modality || initialValues?.modality, uploaded?.body_part || bpText].filter(Boolean).join(" ") || "Study";
         const orderCompleted = await markOrderCompleted(uploaded);
         onDone?.(
           `DICOM scan uploaded (${label})${appointment?.id ? ` and linked to visit #${appointment.id}` : ""}${orderCompleted ? " · pending order marked completed" : ""}.`,
@@ -179,42 +196,18 @@ export function OrderImagingDialog({
       )}
 
       <form className="stack oi-form" onSubmit={submit}>
-        <div className="grid-2">
-          {mode === "order" && (
-            <label>
-              Modality
-              <select value={modality} onChange={(e) => setModality(e.target.value)} disabled={busy}>
-                {MODALITIES.map(([val, lbl]) => <option key={val} value={val}>{lbl}</option>)}
-              </select>
-            </label>
-          )}
-          <label style={mode === "study" ? { gridColumn: "1 / -1" } : undefined}>
-            Body part
-            <input
-              type="text"
-              placeholder="e.g. Chest, Abdomen, Brain"
-              value={bodyPart}
-              onChange={(e) => setBodyPart(e.target.value)}
-              maxLength={100}
-              required={mode === "order"}
+        {mode === "order" ? (
+          <ImagingItemsEditor items={items} onChange={setItems} disabled={busy} />
+        ) : (
+          <div style={{ marginBottom: 12 }}>
+            <BodyPartPicker
+              values={studyBodyParts}
+              onChange={setStudyBodyParts}
               disabled={busy}
+              label="Body part(s) (optional)"
             />
-          </label>
-        </div>
-
-        <div className="oi-chips" aria-label="Quick body parts">
-          {QUICK_PARTS.map((part) => (
-            <button
-              key={part}
-              type="button"
-              className={`sm${bodyPart.toLowerCase() === part.toLowerCase() ? " primary" : ""}`}
-              onClick={() => setBodyPart(part)}
-              disabled={busy}
-            >
-              {part}
-            </button>
-          ))}
-        </div>
+          </div>
+        )}
 
         {mode === "study" && (
           <>
@@ -258,7 +251,7 @@ export function OrderImagingDialog({
 
         {mode === "order" && (
           <p className="hint oi-note">
-            Creates a clinical imaging order linked to this visit and dispatches an HL7 ORM message automatically.
+            Creates {items.length === 1 ? "an imaging order" : `${items.length} imaging orders`} linked to this visit and dispatches HL7 ORM automatically.
           </p>
         )}
 
@@ -268,7 +261,11 @@ export function OrderImagingDialog({
           <button type="button" onClick={onClose} disabled={busy}>Cancel</button>
           <button type="submit" className="primary with-icon" disabled={busy}>
             <Icon name="image" size={16} />
-            {busy ? "Saving…" : mode === "order" ? "Place imaging order" : "Upload & link scan"}
+            {busy
+              ? "Saving…"
+              : mode === "order"
+                ? (items.length > 1 ? `Place ${items.length} imaging orders` : "Place imaging order")
+                : "Upload & link scan"}
           </button>
         </div>
       </form>

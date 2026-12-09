@@ -46,3 +46,90 @@ dialog.oi-dialog {
   gap: 10px;
   margin-top: 14px;
 }
+
+/* Repeatable scan rows & multi-select body part dropdown */
+.oi-items {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.oi-item {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px 10px;
+}
+.oi-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: .84rem;
+}
+.oi-item-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  min-height: 26px;
+  padding: 2px 8px;
+}
+.oi-item-grid label {
+  margin-bottom: 4px;
+}
+.oi-bp-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.oi-bp-wrap label {
+  margin-bottom: 0;
+}
+.oi-custom-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.oi-custom-row input {
+  flex: 1;
+  min-height: 32px;
+  padding: 4px 8px;
+}
+.oi-custom-row button {
+  margin: 0;
+}
+.oi-selected-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.oi-selected-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 10px;
+  border-radius: 999px;
+  font-size: .8rem;
+  font-weight: 600;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.oi-selected-pill button {
+  border: 0;
+  background: none;
+  color: inherit;
+  min-height: 0;
+  padding: 0 4px;
+  margin: 0;
+  line-height: 1;
+  font-size: 1rem;
+  opacity: .75;
+}
+.oi-selected-pill button:hover:not(:disabled) {
+  background: none;
+  opacity: 1;
+}
+.oi-add-scan {
+  justify-self: start;
+  margin: 0;
+}
