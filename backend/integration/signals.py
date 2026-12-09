@@ -1,3 +1,4 @@
+from django.apps import apps
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
@@ -5,7 +6,7 @@ from appointments.models import Appointment
 from patients.models import Patient
 from records.models import ClinicalOrder, OrderResult
 from . import hl7_core as h
-from .dispatch import dispatch, patient_fields
+from .dispatch import dispatch, dispatch_ai_report_oru, patient_fields
 
 
 def _safe(fn):
@@ -62,3 +63,17 @@ def on_result(sender, instance, created, **kw):
         d = patient_fields(o.patient)
         d.update(order_id=o.id, order_type=o.order_type, result_text=instance.result_text)
         dispatch(h.build_oru(d), "ORU", "R01", patient=o.patient, order=o, result=instance)
+
+
+@_safe
+def on_ai_report_review(sender, instance, created, **kw):
+    if not created:
+        return
+    report = instance.report
+    status = str(getattr(report, "status", "")).upper()
+    if status in ("ACCEPTED", "EDITED"):
+        dispatch_ai_report_oru(report, review=instance)
+
+
+if apps.is_installed("cdss"):
+    post_save.connect(on_ai_report_review, sender=apps.get_model("cdss", "AIReportReview"))

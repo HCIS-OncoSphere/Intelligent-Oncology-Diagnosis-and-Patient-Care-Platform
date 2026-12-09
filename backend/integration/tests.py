@@ -1,10 +1,13 @@
 import socketserver, threading
 from datetime import timedelta
+from types import SimpleNamespace
+from django.apps import apps
 from django.test import override_settings
 from django.utils import timezone
 
 from accounts.testing import BaseCase
 from integration import hl7_core as h
+from integration.dispatch import dispatch_ai_report_oru
 from integration.models import Hl7Message
 
 
@@ -87,3 +90,30 @@ class Hl7Tests(BaseCase):
         self.assertEqual(self.c.get("/api/hl7/messages/").status_code, 403)
         self.as_doctor()
         self.assertEqual(self.c.get("/api/hl7/messages/").status_code, 200)
+
+    def test_ai_report_dispatches_oru_r01(self):
+        findings = [
+            SimpleNamespace(
+                label="Pulmonary nodule",
+                summary="12mm RUL nodule",
+                edited_text="Benign granuloma 12mm",
+                confidence=0.91,
+            )
+        ]
+        report = SimpleNamespace(
+            id=42,
+            study=SimpleNamespace(patient=self.pt1),
+            status="edited",
+            summary="Single nodule",
+            findings=SimpleNamespace(all=lambda: findings),
+        )
+        review = SimpleNamespace(comment="Confirmed benign | no follow-up")
+
+        msg = dispatch_ai_report_oru(report, review=review)
+        self.assertIsNotNone(msg)
+        self.assertEqual(msg.message_type, "ORU")
+        self.assertEqual(msg.trigger_event, "R01")
+        self.assertEqual(msg.patient, self.pt1)
+        self.assertTrue(h.validate(msg.raw_message)[0])
+        self.assertIn(self.pt1.mrn, msg.raw_message)
+        self.assertIn("Benign granuloma 12mm", msg.raw_message)

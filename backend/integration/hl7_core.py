@@ -107,3 +107,40 @@ def frame(msg):
 
 def unframe(data):
     return data.strip(SB + EB + CR).decode()
+
+def build_oru_r01_for_report(report, review=None):
+    """Build an HL7 v2.5 ORU^R01 message for an accepted or edited AIReport."""
+    patient = report.patient
+    p = {
+        "mrn": getattr(patient, "mrn", "") or f"PAT-{patient.id}",
+        "last": getattr(patient, "last_name", "") or "",
+        "first": getattr(patient, "first_name", "") or "",
+        "dob": patient.date_of_birth.strftime("%Y%m%d") if getattr(patient, "date_of_birth", None) else "",
+        "gender": getattr(patient, "gender", "") or getattr(patient, "sex", "") or "",
+        "phone": getattr(patient, "phone", "") or "",
+    }
+    status_code = "F" if getattr(report, "status", "") == "ACCEPTED" else "C"
+    order_id = f"AI-{report.id}"
+
+    segs = [
+        _msh("ORU", "R01"),
+        _pid(p),
+        f"OBR|1|{order_id}||AI-CDSS^AI Oncology Report^L|||||||||||||||{status_code}",
+    ]
+
+    findings = list(report.findings.all())
+    if findings:
+        for idx, f in enumerate(findings, start=1):
+            text = getattr(f, "edited_text", "") or getattr(f, "summary", "") or getattr(f, "label", "") or ""
+            conf = float(getattr(f, "confidence", 0.0) or 0.0)
+            segs.append(
+                f"OBX|{idx}|TX|AI-FINDING-{idx}^Finding {idx}^L||{esc(f'{text} (conf={conf:.2f})')}||||||{status_code}"
+            )
+    else:
+        impression = getattr(report, "impression", "") or "AI report reviewed"
+        segs.append(f"OBX|1|TX|AI-IMPRESSION^Impression^L||{esc(impression)}||||||{status_code}")
+
+    if review and getattr(review, "notes", ""):
+        segs.append(f"NTE|1|L|{esc(review.notes)}")
+
+    return "\r".join(segs)

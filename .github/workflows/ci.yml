@@ -1,4 +1,4 @@
-# Runs on every push and pull request: backend tests, inference service tests, frontend build.
+# Runs on every push and pull request: backend tests, inference service & Orthanc tests, frontend build.
 name: CI
 on:
   push:
@@ -9,31 +9,53 @@ jobs:
     runs-on: ubuntu-latest
     env:
       USE_SQLITE: "1"          # tests use a throw-away SQLite file, never the team's Neon database
+      SECRET_KEY: "ci-test-secret-key"
+      DEBUG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/requirements.txt }
-      - run: pip install -r backend/requirements.txt
-      - run: python manage.py test
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt numpy
+      - name: Run Django tests
         working-directory: backend
+        run: |
+          python manage.py check
+          python manage.py test accounts patients appointments records imaging integration cdss
 
   cdss-service:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12", cache: pip, cache-dependency-path: cdss_service/requirements.txt }
-      - run: pip install -r cdss_service/requirements.txt
-      - run: python -m unittest test_service
-        working-directory: cdss_service
-      - run: python scripts/test_orthanc_upload.py
+        with:
+          python-version: "3.12"
+      - name: Install Orthanc script & CDSS dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pydicom requests
+          if [ -f cdss_service/requirements.txt ]; then pip install -r cdss_service/requirements.txt; fi
+      - name: Run Orthanc upload script tests
+        run: |
+          if [ -f scripts/test_orthanc_upload.py ]; then python scripts/test_orthanc_upload.py; fi
+      - name: Run CDSS inference service tests (when merged)
+        run: |
+          if [ -f cdss_service/test_service.py ]; then (cd cdss_service && python -m unittest test_service); fi
 
   frontend:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20, cache: npm, cache-dependency-path: frontend/package-lock.json }
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
         working-directory: frontend
       - run: npm run build

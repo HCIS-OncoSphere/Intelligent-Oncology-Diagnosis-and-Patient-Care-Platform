@@ -50,3 +50,33 @@ def dispatch(raw, mtype, trigger, **links):
     if settings.HL7_ENABLED:
         transmit(msg)
     return msg
+
+def dispatch_ai_report_oru(report, review=None):
+    """Build, validate, log, and send an ORU^R01 message for an accepted or edited AIReport."""
+    patient = report.study.patient if hasattr(report, "study") and report.study is not None else report.patient
+    p = patient_fields(patient)
+    status_code = "F" if str(getattr(report, "status", "")).upper() == "ACCEPTED" else "C"
+    order_id = f"AI-{report.id}"
+
+    findings = list(report.findings.all())
+    if findings:
+        lines = []
+        for idx, f in enumerate(findings, start=1):
+            text = getattr(f, "edited_text", "") or getattr(f, "summary", "") or getattr(f, "label", "") or ""
+            conf = float(getattr(f, "confidence", 0.0) or 0.0)
+            lines.append(f"[{idx}] {text} (conf={conf:.2f})")
+        result_text = "; ".join(lines)
+    else:
+        result_text = getattr(report, "summary", "") or getattr(report, "impression", "") or "AI report reviewed"
+
+    note = getattr(review, "comment", "") or getattr(review, "notes", "") if review else ""
+    if note:
+        result_text = f"{result_text} | Note: {note}"
+
+    raw = h.build_oru({
+        **p,
+        "order_id": order_id,
+        "order_type": f"AI-CDSS^{status_code}",
+        "result_text": result_text,
+    })
+    return dispatch(raw, "ORU", "R01", patient=patient)
