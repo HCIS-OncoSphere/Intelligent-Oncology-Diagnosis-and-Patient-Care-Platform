@@ -16,7 +16,7 @@ from records.models import MedicalRecord
 
 from .inference import DEFAULT_BUNDLE_DIR, DEFAULT_DICOM_ROOT, _libs_ready, load_pilot_fixture_for_study, resolve_threshold, run_inference
 from .models import AIFinding, AIModel, AIReport, AIReportReview
-from .preprocessing import find_series_dirs, render_dicom_slice_png
+from .preprocessing import find_series_dirs, render_dicom_slice_png, render_orthanc_slice_png
 
 
 class AIModelSerializer(serializers.ModelSerializer):
@@ -464,13 +464,30 @@ class ReportViewSet(viewsets.ModelViewSet):
             return Response({"detail": "Invalid slice, wl, or ww parameter."}, status=400)
 
         dicom_dir = _verified_series_for_study(rep.study)
-        if not dicom_dir:
-            return Response({"detail": "Local DICOM series not available on this host."}, status=404)
+        source = "study"
+        if dicom_dir:
+            try:
+                png_bytes, meta = render_dicom_slice_png(dicom_dir, slice_index=slice_idx, wl=wl, ww=ww)
+            except Exception as exc:
+                return Response({"detail": f"Unable to render DICOM slice: {exc}"}, status=500)
+        else:
+            import requests
 
-        try:
-            png_bytes, meta = render_dicom_slice_png(dicom_dir, slice_index=slice_idx, wl=wl, ww=ww)
-        except Exception as exc:
-            return Response({"detail": f"Unable to render DICOM slice: {exc}"}, status=500)
+            first_series = rep.study.series.order_by("id").first()
+            series_uid = first_series.orthanc_series_uid if first_series else None
+            try:
+                png_bytes, meta = render_orthanc_slice_png(
+                    rep.study.orthanc_study_uid,
+                    series_uid=series_uid,
+                    slice_index=slice_idx,
+                    wl=wl,
+                    ww=ww,
+                )
+                source = "orthanc"
+            except (FileNotFoundError, ValueError, RuntimeError, requests.RequestException):
+                return Response({"detail": "DICOM series not available locally or in Orthanc."}, status=404)
+            except Exception as exc:
+                return Response({"detail": f"Unable to render DICOM slice from Orthanc: {exc}"}, status=500)
 
         resp = HttpResponse(png_bytes, content_type="image/png")
         resp["X-Total-Slices"] = str(meta["total_slices"])
@@ -478,7 +495,7 @@ class ReportViewSet(viewsets.ModelViewSet):
         resp["X-Instance-Number"] = str(meta["instance_number"])
         resp["X-Image-Width"] = str(meta["width"])
         resp["X-Image-Height"] = str(meta["height"])
-        resp["X-CDSS-Dicom-Source"] = "study"
+        resp["X-CDSS-Dicom-Source"] = source
         resp["Cache-Control"] = "private, max-age=60"
         return resp
 
