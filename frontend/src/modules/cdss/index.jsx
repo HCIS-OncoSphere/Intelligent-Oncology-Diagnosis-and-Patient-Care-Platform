@@ -2,6 +2,7 @@
 // Clinician-in-the-loop workflow: run MONAI lung nodule detection -> report starts Pending Review ->
 // clinician inspects localized slice boxes and accepts, edits, or rejects.
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../../api.js";
 import { ConfirmDialog } from "../../shared/ConfirmDialog.jsx";
 import { EmbeddedDicomViewer } from "../../shared/EmbeddedDicomViewer.jsx";
@@ -219,6 +220,67 @@ function SlicePreviewViewer({ report, studyObj, activeSlice, onSelectSlice }) {
   );
 }
 
+function PrintableAiReport({ report }) {
+  const keptFindings = (report.findings || []).filter((f) => f.review_status !== "rejected");
+  const latestReview = (report.reviews || [])[0];
+  return createPortal(
+    <article className="cdss-print">
+      <h1>OncoSphere — AI-Assisted Radiology Report</h1>
+      <p className="cdss-print-meta">
+        Report #{report.id} · Status: <strong>{report.status.replace("_", " ")}</strong> · Generated: {fmtDate(report.created_at)}
+      </p>
+      <div className="cdss-print-grid">
+        <div><strong>Patient:</strong> {report.patient_name} ({report.patient_mrn})</div>
+        <div><strong>Study:</strong> {report.study_description}</div>
+        <div><strong>AI Model:</strong> {report.model_name} {report.model_version}</div>
+        <div><strong>Confidence / Threshold:</strong> {Math.round((report.overall_confidence || 0) * 100)}% (threshold {Number(report.confidence_threshold ?? 0.5).toFixed(2)})</div>
+        <div><strong>Reviewed by:</strong> {report.reviewed_by_name || "—"}</div>
+        <div><strong>Reviewed at:</strong> {fmtDate(report.reviewed_at)}</div>
+        {report.record && <div><strong>Medical Record:</strong> #{report.record}</div>}
+      </div>
+
+      <h2>Diagnostic Summary</h2>
+      <p>{report.summary || "No summary provided."}</p>
+      {latestReview?.comment && (
+        <p><strong>Clinician note:</strong> {latestReview.comment}</p>
+      )}
+
+      <h2>Verified Findings ({keptFindings.length})</h2>
+      <Table
+        head={["#", "Finding", "Slice / Inst", "Diameter", "Box (px)", "Confidence", "Status"]}
+        empty="No accepted or edited findings."
+        rows={keptFindings.map((f, idx) => {
+          const bx = f.location_json?.box_px;
+          return (
+            <tr key={f.id}>
+              <td>{idx + 1}</td>
+              <td>
+                <strong>{f.edited_text || f.label}</strong>
+                {f.edited_text && f.edited_text !== f.label && (
+                  <small>AI original: {f.label}</small>
+                )}
+              </td>
+              <td>
+                {f.slice_index != null ? `#${f.slice_index}` : "—"}
+                {f.instance_number != null ? ` (inst ${f.instance_number})` : ""}
+              </td>
+              <td>{f.approx_diameter_mm != null ? `${f.approx_diameter_mm} mm` : "—"}</td>
+              <td>{bx ? `(${bx.x}, ${bx.y}) ${bx.w}×${bx.h}` : "—"}</td>
+              <td>{Math.round((f.confidence || 0) * 100)}%</td>
+              <td>{f.review_status}</td>
+            </tr>
+          );
+        })}
+      />
+
+      <p className="cdss-print-foot">
+        Clinician-verified AI decision-support report. Original DICOM study remains unaltered.
+      </p>
+    </article>,
+    document.body
+  );
+}
+
 export function ReportDetail({ report, studies, onReviewed, canReview = true }) {
   const [editing, setEditing] = useState(false);
   const [summary, setSummary] = useState(report.summary || "");
@@ -228,8 +290,20 @@ export function ReportDetail({ report, studies, onReviewed, canReview = true }) 
   const [recordId, setRecordId] = useState(report.record || "");
   const [activeSlice, setActiveSlice] = useState(null);
   const [askReject, setAskReject] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({});
+
+  useEffect(() => {
+    if (!printing) return;
+    const done = () => setPrinting(false);
+    window.addEventListener("afterprint", done);
+    const id = requestAnimationFrame(() => window.print());
+    return () => {
+      cancelAnimationFrame(id);
+      window.removeEventListener("afterprint", done);
+    };
+  }, [printing]);
 
   useEffect(() => {
     setEditing(false);
@@ -287,6 +361,7 @@ export function ReportDetail({ report, studies, onReviewed, canReview = true }) 
   };
 
   const pending = report.status === "pending_review" && report.job_status === "completed";
+  const canPrint = (report.status === "accepted" || report.status === "edited") && report.job_status === "completed";
   const slices = [...new Set((report.findings || []).map((f) => f.slice_index).filter((x) => x != null))];
 
   return (
@@ -302,8 +377,16 @@ export function ReportDetail({ report, studies, onReviewed, canReview = true }) 
               <code>{report.model_name} {report.model_version}</code>
             </small>
           </div>
-          <Badge s={report.status} />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            {canPrint && (
+              <button type="button" className="sm" onClick={() => setPrinting(true)}>
+                Print / save as PDF
+              </button>
+            )}
+            <Badge s={report.status} />
+          </div>
         </div>
+        {printing && <PrintableAiReport report={report} />}
 
         <div className="cdss-meta-pills" style={{ marginTop: 10 }}>
           <span className="cdss-pill info">
