@@ -13,16 +13,13 @@ class Command(BaseCommand):
             defaults={
                 "name": "lung_nodule_ct_detection",
                 "framework": "MONAI (RetinaNet)",
-                "dataset_name": "LUNA16 / LIDC-IDRI (20-patient split, 6-patient pilot eval)",
+                "dataset_name": "LUNA16 / LIDC-IDRI",
                 "license": "Apache-2.0",
                 "confidence_threshold": 0.5,
                 "split_info": {
-                    "split_unit": "patient",
-                    "train": 14,
-                    "val": 3,
-                    "test": 3,
+                    "mode": "pretrained_inference_only",
                     "target_spacing_mm": [0.703125, 0.703125, 1.25],
-                    "test_patients": ["LIDC-IDRI-0229", "LIDC-IDRI-0026", "LIDC-IDRI-0090"],
+                    "pilot_studies": ["LIDC-IDRI-0229", "LIDC-IDRI-0033", "LIDC-IDRI-0090"],
                 },
                 "metrics_json": {
                     "mAP_IoU_0.10_0.50_0.05_MaxDet_100": 0.852,

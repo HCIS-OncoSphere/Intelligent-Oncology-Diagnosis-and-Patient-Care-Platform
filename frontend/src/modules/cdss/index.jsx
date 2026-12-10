@@ -25,6 +25,7 @@ function toViewerOverlays(findings = [], activeSlice = null) {
         y: pct.y,
         w: pct.w,
         h: pct.h,
+        slice_index: f.slice_index,
         label: f.edited_text || f.label,
         confidence: f.confidence,
       };
@@ -110,6 +111,7 @@ function SlicePreviewViewer({ report, studyObj, activeSlice, onSelectSlice }) {
           readOnly={false}
           overlays={toViewerOverlays(report.findings, activeSlice)}
           activeSlice={activeSlice}
+          onSliceChange={onSelectSlice}
         />
       </>
     );
@@ -571,7 +573,7 @@ function ModelsTab({ isAdmin, models, reloadModels, statusInfo }) {
       )}
 
       <Table
-        head={["Model", "Version", "Framework", "Dataset & License", "Patient Split", "Eval Metrics"]}
+        head={["Model", "Version", "Framework", "Dataset & License", "Eval Metrics"]}
         empty="No AI models registered yet. Run `python manage.py seed_cdss` or register one above."
         rows={models.map((m) => (
           <tr key={m.id}>
@@ -581,13 +583,6 @@ function ModelsTab({ isAdmin, models, reloadModels, statusInfo }) {
             <td>
               {m.dataset_name}
               {m.license && <div><small>License: {m.license}</small></div>}
-            </td>
-            <td>
-              {m.split_info && Object.keys(m.split_info).length > 0 ? (
-                <small>
-                  Train: {m.split_info.train ?? "—"} · Val: {m.split_info.val ?? "—"} · Test: {m.split_info.test ?? "—"}
-                </small>
-              ) : "—"}
             </td>
             <td>
               {m.metrics_json && Object.keys(m.metrics_json).length > 0 ? (
