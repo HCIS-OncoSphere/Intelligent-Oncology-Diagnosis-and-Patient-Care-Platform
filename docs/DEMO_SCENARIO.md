@@ -63,11 +63,11 @@ Run these steps before stepping up to present so the demo is 100% repeatable:
    - Mention **My hours** (`?view=hours`) and **Tomorrow's reminders** (`?view=reminders`).
 2. **Order Imaging from the Visit:** Click **Order imaging** on Omar's appointment.
    - Fill in modality (`CT`), body part (`Chest` or `Abdomen`), and clinical indication (e.g., *"Evaluate pulmonary nodules / staging follow-up"*), then submit.
-3. **Open the Unified Patient Chart:** Navigate to **Patients** (`/patients`), search for **Omar Hassan**, and open his chart (`/patients/<id>`).
+3. **Open the Unified Patient Chart:** Navigate to **Patient Chart** (`/patients`), search for **Omar Hassan**, and open his chart (`/patients/<id>`).
    - Show the 5 integrated tabs in one workspace:
-     - **Records:** Existing consultation note, primary ICD-10 diagnosis (`C25.9`), prescription (`Ondansetron 8 mg`), and chemotherapy treatment plan (`FOLFIRINOX x6 cycles`).
+     - **Records:** Existing consultation note, primary ICD-10 diagnosis (`C25.9`), prescription (`Ondansetron 8 mg`), chemotherapy treatment plan (`FOLFIRINOX x6 cycles`), and record printing.
      - **Appointments:** Linked visits with status actions.
-     - **Imaging:** Show the newly created **Pending imaging order** at the top, and existing registered CT studies below.
+     - **Imaging:** Show the newly created **Pending imaging order** at the top (with **Sync from Orthanc** to fulfill it once scanned), and existing **Ready** CT studies below.
 
 > **Talking point:** *"Instead of jumping across disconnected hospital screens, the oncologist sees records, visits, scans, AI findings, and invoice status on one unified patient chart."*
 
@@ -98,7 +98,7 @@ Run these steps before stepping up to present so the demo is 100% repeatable:
    - Highlight the registered model (`lung_nodule_ct_detection v0.6.9`, MONAI RetinaNet, evaluated on patient-level LUNA16/LIDC-IDRI split).
    - Show the detected nodule bounding box overlay on the CT slice along with confidence scores.
 3. **Human-in-the-Loop Sign-Off:** Click **Accept** (or **Edit** to add a clinical note and approve).
-   - Show the status updating from `Pending review` → `Accepted` (or `Edited`).
+   - Show the status updating from `Pending review` → `Accepted` (or `Edited`), and note that reviewed reports can be printed / saved as PDF.
 
 > **Talking point:** *"AI never writes directly to the patient's chart; every output requires explicit clinician review and is logged for accountability."*
 

@@ -26,7 +26,7 @@ jobs:
         working-directory: backend
         run: |
           python manage.py check
-          python manage.py test accounts patients appointments records imaging integration cdss
+          python manage.py test accounts patients appointments records imaging integration cdss reports
 
   cdss-service:
     runs-on: ubuntu-latest

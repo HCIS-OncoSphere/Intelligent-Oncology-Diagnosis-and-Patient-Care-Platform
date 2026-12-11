@@ -14,7 +14,7 @@
    - If you registered via `/register/doctor`, wait for administrator approval before signing in.
 3. After signing in, use the left sidebar (or top-left menu button on mobile) to navigate between modules:
    - **Home** (`/home`) — Quick overview and shortcuts.
-   - **Patients** (`/patients`) — Unified Patient Chart (records, appointments, imaging, AI reports, invoices).
+   - **Patient Chart** (`/patients`) — Unified Patient Chart (records, appointments, imaging, AI reports, invoices).
    - **Appointments** (`/appointments`) — Daily agenda, week calendar, availability hours, and tomorrow's reminders.
    - **Records** (`/records`) — Medical records, ICD-10 diagnoses, prescriptions, treatment plans, and clinical orders.
    - **Imaging** (`/imaging`) — Full DICOM study list and interactive Cornerstone3D viewer.
@@ -42,7 +42,7 @@ When you open **Appointments**, your view defaults to your own schedule (`doctor
 ### Visit Actions
 - **Complete / No-show / Cancel:** Click the action on any scheduled visit. A confirmation dialog always appears first to prevent accidental status changes.
 - **Move (Reschedule):** Click **Move** to pick a new available time slot for the patient.
-- **Order imaging:** Directly from a visit card (in **Today**, **Week**, or **All appointments**), click **Order imaging** to open the imaging order dialog, specify modality (e.g., CT, MRI, PET, X-ray, Ultrasound), body part, and clinical indication, and optionally link or register an incoming DICOM study.
+- **Order imaging:** Directly from a visit card (in **Today**, **Week**, or **All appointments**), click **Order imaging** to open the imaging order dialog, add one or more scan rows (modality such as CT, MRI, PET, X-ray, Ultrasound, body part, and clinical indication), and submit them against the encounter.
 
 ---
 
@@ -56,15 +56,15 @@ The **Patients** module is the primary clinician workspace tying together every 
 
 ### Tab 1 — Records (`?tab=records`)
 - Review longitudinal clinical notes, primary/secondary **ICD-10 diagnoses**, **prescriptions**, **treatment plans** (e.g., chemotherapy/radiotherapy cycles), and **clinical orders**.
-- Add new clinical notes, diagnoses, prescriptions, or orders linked to the patient.
+- Add new clinical notes, diagnoses, prescriptions, or orders linked to the patient, and **Print** the patient record when needed.
 
 ### Tab 2 — Appointments (`?tab=appointments`)
 - View the patient's upcoming and historical visits with status badges.
 - Launch **Order imaging** directly against a specific visit so the order and resulting scan stay linked to the encounter.
 
 ### Tab 3 — Imaging (`?tab=imaging`)
-- **Pending imaging orders:** Any `ordered` imaging requests appear at the top. Click **Register scan** once the DICOM study is uploaded to Orthanc/PACS to link it and mark the order fulfilled.
-- **Imaging studies & embedded DICOM viewer:** Click any study row to load it into the interactive **Cornerstone3D DICOM viewer** right inside the chart:
+- **Pending imaging orders:** Any `ordered` imaging requests appear at the top. Upload DICOM files via **Orthanc Sync** (`/orthanc-sync`) if needed, then click **Sync from Orthanc** on the order to link the study, mark the order fulfilled, and open it in the viewer.
+- **Imaging studies & embedded DICOM viewer:** Studies display clear **Ready** / **Awaiting scan** status. Click any ready study row to load it into the interactive **Cornerstone3D DICOM viewer** right inside the chart:
   - Scroll through CT/MRI slices using the mouse wheel or slice slider.
   - Adjust **Window/Level** (brightness/contrast presets such as Lung, Soft Tissue, Bone).
   - Use **Zoom**, **Pan**, **Reset**, and measurement/annotation tools to inspect lesions.
@@ -81,7 +81,7 @@ The **Patients** module is the primary clinician workspace tying together every 
   - **Accept** — Confirm the AI findings as-is and attach/finalize the reviewed impression.
   - **Edit** — Modify the clinical summary or findings before approving.
   - **Reject** — Dismiss inaccurate or clinically irrelevant findings with a rationale.
-- Every review decision is recorded in the system **Audit Log** and feeds the **AI acceptance rate** metric on the Reports dashboard.
+- Accepted and edited AI reports can be **Printed / Saved as PDF** for clinical documentation. Every review decision is recorded in the system **Audit Log** and feeds the **AI acceptance rate** metric on the Reports dashboard.
 
 ### Tab 5 — Invoices (`?tab=invoices`)
 - Read-only visibility into the patient's visit/procedure invoices and payment status (`pending`, `paid`, `cancelled`) so clinicians have context without handling financial transactions.
