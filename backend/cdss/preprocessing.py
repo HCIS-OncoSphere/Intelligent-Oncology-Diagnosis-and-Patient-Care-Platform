@@ -168,15 +168,50 @@ def prepare_mpr_volume(series_dir, isotropic_spacing=(1.0, 1.0, 1.0), hu_window=
     }
 
 
+def _require_slice_render_libs():
+    try:
+        import numpy as np
+        import pydicom
+    except ImportError as exc:
+        raise RuntimeError("Slice PNG rendering requires pydicom and numpy.") from exc
+    return np, pydicom
+
+
+def _render_dataset_slice_png(ds, slice_index, total_slices, wl=-600.0, ww=1500.0):
+    """Render an opened pydicom Dataset to 8-bit PNG bytes using CT Window/Level."""
+    import io
+    from PIL import Image
+
+    np, _ = _require_slice_render_libs()
+    arr = ds.pixel_array.astype(np.float32)
+    slope = float(getattr(ds, "RescaleSlope", 1.0))
+    intercept = float(getattr(ds, "RescaleIntercept", 0.0))
+    hu = arr * slope + intercept
+
+    lo = float(wl) - float(ww) / 2.0
+    hi = float(wl) + float(ww) / 2.0
+    scaled = np.clip((hu - lo) / max(1.0, hi - lo), 0.0, 1.0)
+    img_u8 = (scaled * 255.0).astype(np.uint8)
+
+    buf = io.BytesIO()
+    Image.fromarray(img_u8, mode="L").save(buf, format="PNG")
+    meta = {
+        "slice_index": slice_index,
+        "total_slices": total_slices,
+        "instance_number": int(getattr(ds, "InstanceNumber", slice_index + 1)),
+        "sop_instance_uid": str(getattr(ds, "SOPInstanceUID", "")),
+        "width": int(img_u8.shape[1]),
+        "height": int(img_u8.shape[0]),
+    }
+    return buf.getvalue(), meta
+
+
 def render_dicom_slice_png(series_dir, slice_index=0, wl=-600.0, ww=1500.0):
     """Render a single axial DICOM slice to 8-bit PNG bytes using CT Window/Level.
 
     Original DICOM files are only read and never altered.
     """
-    import io
-    from PIL import Image
-
-    np, pydicom, _ = _require_imaging_libs()
+    _, pydicom = _require_slice_render_libs()
     files = glob.glob(os.path.join(str(series_dir), "*.dcm"))
     if not files:
         raise FileNotFoundError(f"No DICOM (.dcm) files found in {series_dir}")
@@ -193,27 +228,98 @@ def render_dicom_slice_png(series_dir, slice_index=0, wl=-600.0, ww=1500.0):
     _, path, _ = pairs[k]
 
     ds = pydicom.dcmread(path)
-    arr = ds.pixel_array.astype(np.float32)
-    slope = float(getattr(ds, "RescaleSlope", 1.0))
-    intercept = float(getattr(ds, "RescaleIntercept", 0.0))
-    hu = arr * slope + intercept
+    return _render_dataset_slice_png(ds, slice_index=k, total_slices=total, wl=wl, ww=ww)
 
-    lo = float(wl) - float(ww) / 2.0
-    hi = float(wl) + float(ww) / 2.0
-    scaled = np.clip((hu - lo) / max(1.0, hi - lo), 0.0, 1.0)
-    img_u8 = (scaled * 255.0).astype(np.uint8)
 
-    buf = io.BytesIO()
-    Image.fromarray(img_u8, mode="L").save(buf, format="PNG")
-    meta = {
-        "slice_index": k,
-        "total_slices": total,
-        "instance_number": int(getattr(ds, "InstanceNumber", k + 1)),
-        "sop_instance_uid": str(getattr(ds, "SOPInstanceUID", "")),
-        "width": int(img_u8.shape[1]),
-        "height": int(img_u8.shape[0]),
-    }
-    return buf.getvalue(), meta
+def _dicomweb_tag_value(entry, tag):
+    val = (entry or {}).get(tag, {}).get("Value")
+    return val[0] if isinstance(val, list) and val else None
+
+
+def _valid_dicom_uid(value):
+    import re
+    if not isinstance(value, str) or len(value) > 64 or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", value):
+        raise ValueError("Invalid DICOM UID")
+    return value
+
+
+def render_orthanc_slice_png(study_uid, series_uid=None, slice_index=0, wl=-600.0, ww=1500.0):
+    """Fetch a single axial DICOM slice from Orthanc and render it as CT-windowed PNG."""
+    import io
+    import re
+    import requests
+    from django.conf import settings
+
+    _, pydicom = _require_slice_render_libs()
+    study_uid = _valid_dicom_uid(study_uid)
+    base = settings.ORTHANC_URL.rstrip("/")
+
+    with requests.Session() as api:
+        api.auth = (settings.ORTHANC_USER, settings.ORTHANC_PASSWORD)
+
+        if not series_uid:
+            r = api.get(f"{base}/dicom-web/studies/{study_uid}/series", timeout=(2, 10), allow_redirects=False)
+            if r.status_code == 404:
+                raise FileNotFoundError("Study not found in Orthanc.")
+            r.raise_for_status()
+            series_list = r.json() or []
+            if not series_list:
+                raise FileNotFoundError("No DICOM series found in Orthanc.")
+            series_uid = _dicomweb_tag_value(series_list[0], "0020000E")
+
+        series_uid = _valid_dicom_uid(series_uid)
+        r = api.get(
+            f"{base}/dicom-web/studies/{study_uid}/series/{series_uid}/metadata",
+            timeout=(2, 15),
+            allow_redirects=False,
+        )
+        if r.status_code == 404:
+            raise FileNotFoundError("Series metadata not found in Orthanc.")
+        r.raise_for_status()
+        instances = r.json() or []
+        if not instances:
+            raise FileNotFoundError("No DICOM instances found in Orthanc.")
+
+        def _sort_key(inst):
+            pos = (inst.get("00200032") or {}).get("Value")
+            if isinstance(pos, list) and len(pos) >= 3:
+                try:
+                    return (0, float(pos[2]))
+                except (TypeError, ValueError):
+                    pass
+            try:
+                return (1, float(_dicomweb_tag_value(inst, "00200013") or 0))
+            except (TypeError, ValueError):
+                return (1, 0.0)
+
+        instances.sort(key=_sort_key)
+        total = len(instances)
+        k = max(0, min(total - 1, int(slice_index)))
+        sop_uid = _valid_dicom_uid(_dicomweb_tag_value(instances[k], "00080018"))
+
+        lookup = api.post(
+            f"{base}/tools/lookup",
+            data=sop_uid,
+            timeout=(2, 10),
+            allow_redirects=False,
+        )
+        lookup.raise_for_status()
+        orthanc_inst_id = next(
+            (item.get("ID") for item in (lookup.json() or []) if item.get("Type") == "Instance"),
+            None,
+        )
+        if not orthanc_inst_id or not re.fullmatch(r"[a-fA-F0-9-]+", str(orthanc_inst_id)):
+            raise FileNotFoundError("Instance not found in Orthanc.")
+
+        dcm_resp = api.get(
+            f"{base}/instances/{orthanc_inst_id}/file",
+            timeout=(2, 15),
+            allow_redirects=False,
+        )
+        dcm_resp.raise_for_status()
+
+    ds = pydicom.dcmread(io.BytesIO(dcm_resp.content))
+    return _render_dataset_slice_png(ds, slice_index=k, total_slices=total, wl=wl, ww=ww)
 
 
 def world_boxes_to_findings(

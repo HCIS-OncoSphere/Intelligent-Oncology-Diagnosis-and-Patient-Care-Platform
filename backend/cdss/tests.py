@@ -314,3 +314,90 @@ class CdssTests(AccountsTestBase):
             self.assertEqual(rep.status_code, 201)
             self.assertEqual(len(rep.data["findings"]), expected_count)
             self.assertIn("Saved demo output.", rep.data["summary"])
+
+    def test_slice_image_falls_back_to_orthanc_when_local_missing(self):
+        import io
+        import numpy as np
+        import pydicom
+        from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+        from pydicom.uid import ExplicitVRLittleEndian
+
+        self.login_user("dr_salma_test", self.DR_PW)
+        with patch("cdss.inference._libs_ready", return_value=False):
+            rep = self.client.post("/api/cdss/reports/analyze/", {"study": self.study, "async_run": False}, format="json").data
+
+        # Build a minimal uncompressed 4x4 CT DICOM slice in memory
+        meta = FileMetaDataset()
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        meta.MediaStorageSOPClassUID = "1.2.840.10008.5.1.4.1.1.2"
+        meta.MediaStorageSOPInstanceUID = "1.2.3.99"
+        ds = FileDataset("slice.dcm", {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.is_little_endian = True
+        ds.is_implicit_VR = False
+        ds.Rows = 4
+        ds.Columns = 4
+        ds.BitsAllocated = 16
+        ds.BitsStored = 16
+        ds.HighBit = 15
+        ds.PixelRepresentation = 0
+        ds.SamplesPerPixel = 1
+        ds.PhotometricInterpretation = "MONOCHROME2"
+        ds.InstanceNumber = 30
+        ds.SOPInstanceUID = "1.2.3.99"
+        ds.RescaleSlope = 1
+        ds.RescaleIntercept = -1024
+        ds.PixelData = np.full((4, 4), 400, dtype=np.uint16).tobytes()
+        dcm_buf = io.BytesIO()
+        ds.save_as(dcm_buf)
+        dcm_bytes = dcm_buf.getvalue()
+
+        class FakeResp:
+            def __init__(self, status_code=200, json_data=None, content=b""):
+                self.status_code = status_code
+                self._json = json_data
+                self.content = content
+
+            def json(self):
+                return self._json
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        class FakeSession:
+            def __init__(self):
+                self.auth = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def get(self, url, **kwargs):
+                if url.endswith("/series"):
+                    return FakeResp(200, [{"0020000E": {"Value": ["1.2.3.10"]}}])
+                if url.endswith("/metadata"):
+                    return FakeResp(200, [
+                        {"00080018": {"Value": ["1.2.3.88"]}, "00200032": {"Value": [0, 0, -200.0]}, "00200013": {"Value": [50]}},
+                        {"00080018": {"Value": ["1.2.3.99"]}, "00200032": {"Value": [0, 0, -100.0]}, "00200013": {"Value": [30]}},
+                    ])
+                if url.endswith("/instances/deadbeef-1234-5678-90ab-cdef12345678/file"):
+                    return FakeResp(200, content=dcm_bytes)
+                return FakeResp(404)
+
+            def post(self, url, **kwargs):
+                if url.endswith("/tools/lookup"):
+                    return FakeResp(200, [{"Type": "Instance", "ID": "deadbeef-1234-5678-90ab-cdef12345678"}])
+                return FakeResp(404)
+
+        with patch("cdss.views._verified_series_for_study", return_value=None), \
+             patch("requests.Session", return_value=FakeSession()):
+            res = self.client.get(f"/api/cdss/reports/{rep['id']}/slice-image/?slice=1&wl=-600&ww=1500")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["Content-Type"], "image/png")
+        self.assertEqual(res["X-CDSS-Dicom-Source"], "orthanc")
+        self.assertEqual(res["X-Total-Slices"], "2")
+        self.assertEqual(res["X-Slice-Index"], "1")
+        self.assertEqual(res["X-Instance-Number"], "30")

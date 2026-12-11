@@ -11,3 +11,5 @@ Pillow>=10.4
 requests>=2.31.0
 # Reads and stamps PatientID/PatientName on uploaded DICOM files before pushing to Orthanc
 pydicom>=2.4
+# Decodes DICOM pixel arrays for CDSS CT slice preview PNG rendering
+numpy>=1.24,<2.0

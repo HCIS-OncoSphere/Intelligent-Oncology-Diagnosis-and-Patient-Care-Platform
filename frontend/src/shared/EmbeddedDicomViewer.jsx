@@ -264,6 +264,9 @@ export function EmbeddedDicomViewer({
   const hasMpr = viewMode === "mpr" || viewMode === "mpr3d";
   const has3d = viewMode === "3d" || viewMode === "mpr3d";
   const activeSyncId = isCompareChild ? syncGroupId : compareOpen && syncCompare ? ownSyncId : null;
+  const visibleOverlays = overlays.filter(
+    (box) => box.slice_index == null || (stackState.total > 0 && box.slice_index === stackState.index)
+  );
 
   useEffect(() => {
     if (syncedViewMode && syncedViewMode !== viewMode) {
@@ -1314,9 +1317,9 @@ export function EmbeddedDicomViewer({
                   <span>{MODALITY[study.modality] || study.modality} · {study.body_part || "—"}</span>
                   <span>{study.study_date}</span>
                 </div>
-                {showOverlays && overlays.length > 0 && (
+                {showOverlays && visibleOverlays.length > 0 && (
                   <svg className="dv-overlay-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="AI finding overlays">
-                    {overlays.map((box, i) => (
+                    {visibleOverlays.map((box, i) => (
                       <g key={box.id || i}>
                         <rect
                           x={box.x}
