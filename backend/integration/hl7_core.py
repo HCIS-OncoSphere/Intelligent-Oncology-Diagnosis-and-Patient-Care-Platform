@@ -57,7 +57,132 @@ def build_oru(r):
                       f"OBX|1|TX|{esc(r['order_type'])}||{esc(r['result_text'])}||||||F"])
 
 
-REQUIRED = {"ADT": ["EVN", "PID"], "SIU": ["SCH", "PID"], "ORM": ["PID", "ORC"], "ORU": ["PID", "OBR", "OBX"]}
+REQUIRED = {
+    "ADT": ["EVN", "PID"],
+    "SIU": ["SCH", "PID"],
+    "ORM": ["PID", "ORC"],
+    "ORU": ["PID", "OBR", "OBX"],
+    "QRY": ["QRD"],
+    "ADR": ["MSA"],
+}
+
+
+def build_qry_a19(mrn, sending="EMR_CLIENT", receiving="ONCOSPHERE"):
+    """QRY^A19 patient clinical query by MRN."""
+    ts = _ts()
+    return "\r".join([
+        _msh("QRY", "A19", sending=sending, receiving=receiving),
+        f"QRD|{ts}|R|I|{uuid.uuid4().hex[:8]}|||1^RD|{esc(mrn)}|DEM",
+        f"QRF|ONCOSPHERE|{ts}",
+    ])
+
+
+def build_adr_a19(query_raw, patient=None, diagnoses=None, appointments=None, orders=None, error=""):
+    """ADR^A19 response to QRY^A19 with demographics (PID) and clinical summary (OBX)."""
+    try:
+        control = control_id(query_raw)
+    except Exception:
+        control = "UNKNOWN"
+    ok = patient is not None and not error
+    code = "AA" if ok else "AE"
+    segs = [
+        _msh("ADR", "A19", sending="ONCOSPHERE", receiving="EMR_CLIENT"),
+        f"MSA|{code}|{control}" + ("" if ok else f"|{esc(error)}"),
+    ]
+    if not ok:
+        segs.append(f"ERR||||{esc(error or 'Patient not found')}")
+        return "\r".join(segs)
+
+    segs.append(f"QRD|{_ts()}|R|I|{control}|||1^RD|{esc(patient['mrn'])}|DEM")
+    segs.append(_pid(patient))
+
+    idx = 1
+    cancer = " / ".join(x for x in (patient.get("cancer_type"), patient.get("cancer_stage")) if x)
+    if cancer:
+        segs.append(f"OBX|{idx}|TX|ONC-PROFILE^Oncology Profile^L||{esc(cancer)}||||||F")
+        idx += 1
+    for dx in diagnoses or []:
+        code_str = esc(dx.get("code", ""))
+        desc_str = esc(dx.get("description", ""))
+        segs.append(f"OBX|{idx}|CE|ICD10^Diagnosis^L||{code_str}^{desc_str}^ICD10||||||F")
+        idx += 1
+    for ap in appointments or []:
+        ap_txt = f"{ap.get('start', '')} | {ap.get('doctor', '')} | {ap.get('status', '')} | {ap.get('reason', '')}"
+        segs.append(f"OBX|{idx}|TX|APPT^Appointment^L||{esc(ap_txt)}||||||F")
+        idx += 1
+    for ord_item in orders or []:
+        ord_txt = f"#{ord_item.get('id', '')} {ord_item.get('order_type', '')} ({ord_item.get('status', '')}): {ord_item.get('result_text') or ord_item.get('description', '')}"
+        segs.append(f"OBX|{idx}|TX|ORDER^Clinical Order^L||{esc(ord_txt)}||||||F")
+        idx += 1
+    return "\r".join(segs)
+
+
+def _seg_field(seg, index, default=""):
+    try:
+        return str(seg[index])
+    except Exception:
+        return default
+
+
+def parse_hl7(raw):
+    """Parse raw HL7 v2 message into a structured dictionary for client/server interoperability."""
+    m = hl7.parse(raw)
+    msh = m.segment("MSH")
+    mtype = str(msh[9][0][0]) if len(msh[9]) > 0 else ""
+    trigger = str(msh[9][0][1]) if len(msh[9]) > 0 and len(msh[9][0]) > 1 else ""
+    parsed = {
+        "message_type": mtype,
+        "trigger_event": trigger,
+        "control_id": _seg_field(msh, 10),
+        "sending_app": _seg_field(msh, 3),
+        "receiving_app": _seg_field(msh, 5),
+        "timestamp": _seg_field(msh, 7),
+        "mrn": "",
+        "patient_name": "",
+        "phone": "",
+        "order_id": "",
+        "order_type": "",
+        "result_text": "",
+        "query_mrn": "",
+        "ack_code": "",
+        "ack_error": "",
+        "observations": [],
+        "segments": [str(s) for s in m],
+    }
+    for seg in m:
+        name = str(seg[0])
+        if name == "PID":
+            try:
+                parsed["mrn"] = str(seg[3][0][0])
+            except Exception:
+                parsed["mrn"] = _seg_field(seg, 3).split("^")[0]
+            try:
+                last = str(seg[5][0][0])
+                first = str(seg[5][0][1]) if len(seg[5][0]) > 1 else ""
+                parsed["patient_name"] = f"{first} {last}".strip()
+            except Exception:
+                parsed["patient_name"] = _seg_field(seg, 5)
+            parsed["phone"] = _seg_field(seg, 13)
+        elif name == "QRD":
+            parsed["query_mrn"] = _seg_field(seg, 8).split("^")[0]
+        elif name == "ORC":
+            parsed["order_id"] = _seg_field(seg, 2)
+        elif name == "OBR":
+            if not parsed["order_id"]:
+                parsed["order_id"] = _seg_field(seg, 2) or _seg_field(seg, 3)
+            parsed["order_type"] = _seg_field(seg, 4)
+        elif name == "OBX":
+            obs_code = _seg_field(seg, 3)
+            obs_val = _seg_field(seg, 5)
+            parsed["observations"].append({"code": obs_code, "value": obs_val})
+            if not parsed["result_text"]:
+                parsed["result_text"] = obs_val
+            else:
+                parsed["result_text"] += f"; {obs_val}"
+        elif name == "MSA":
+            parsed["ack_code"] = _seg_field(seg, 1)
+            parsed["ack_error"] = _seg_field(seg, 3)
+    return parsed
 
 
 def validate(raw):

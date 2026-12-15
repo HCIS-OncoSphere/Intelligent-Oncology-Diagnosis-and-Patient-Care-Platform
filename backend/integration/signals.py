@@ -26,6 +26,8 @@ def _safe(fn):
 @receiver(post_save, sender=Patient)
 @_safe
 def on_patient(sender, instance, created, **kw):
+    if getattr(instance, "_from_hl7_inbound", False):
+        return
     trig = "A04" if created else "A08"
     dispatch(h.build_adt(trig, patient_fields(instance)), "ADT", trig, patient=instance)
 
@@ -44,6 +46,8 @@ def on_appointment(sender, instance, created, **kw):
         _appt(instance, "S12")
     elif instance.status == Appointment.Status.CANCELLED:
         _appt(instance, "S15")
+    elif instance.status == Appointment.Status.SCHEDULED:
+        _appt(instance, "S14")
 
 
 @receiver(post_save, sender=ClinicalOrder)
@@ -58,7 +62,7 @@ def on_order(sender, instance, created, **kw):
 @receiver(post_save, sender=OrderResult)
 @_safe
 def on_result(sender, instance, created, **kw):
-    if created:
+    if created and not getattr(instance, "_from_hl7_inbound", False):
         o = instance.order
         d = patient_fields(o.patient)
         d.update(order_id=o.id, order_type=o.order_type, result_text=instance.result_text)

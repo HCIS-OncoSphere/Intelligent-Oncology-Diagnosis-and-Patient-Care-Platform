@@ -117,3 +117,65 @@ class Hl7Tests(BaseCase):
         self.assertTrue(h.validate(msg.raw_message)[0])
         self.assertIn(self.pt1.mrn, msg.raw_message)
         self.assertIn("Benign granuloma 12mm", msg.raw_message)
+
+    def test_appointment_reschedule_logs_siu_s14(self):
+        from datetime import time
+        from appointments.models import DoctorAvailability
+        for d in range(7):
+            DoctorAvailability.objects.create(doctor=self.doctor, day_of_week=d, start_time=time(8), end_time=time(18))
+        self.as_p1()
+        s = (timezone.localtime() + timedelta(days=2)).replace(hour=10, minute=0, second=0, microsecond=0)
+        a = self.c.post("/api/appointments/", dict(doctor=self.doctor.id, start_time=s.isoformat(), end_time=(s + timedelta(minutes=30)).isoformat()), format="json")
+        self.assertEqual(a.status_code, 201)
+        s2 = s + timedelta(days=1)
+        res = self.c.post(f"/api/appointments/{a.data['id']}/reschedule/", dict(start_time=s2.isoformat(), end_time=(s2 + timedelta(minutes=30)).isoformat()), format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(Hl7Message.objects.filter(message_type="SIU", trigger_event="S14", appointment_id=a.data["id"]).exists())
+
+    def test_inbound_qry_a19_and_oru_r01_and_sync(self):
+        from records.models import ClinicalOrder, MedicalRecord, RecordDiagnosis
+        rec = MedicalRecord.objects.create(patient=self.pt1, doctor=self.doctor, notes="Follow up")
+        RecordDiagnosis.objects.create(record=rec, icd10_code_id="C25.9", is_primary=True)
+        order = ClinicalOrder.objects.create(patient=self.pt1, doctor=self.doctor, order_type="lab", description="CBC")
+
+        self.as_doctor()
+        # 1. Inbound QRY^A19 returns ADR^A19 with patient ICD-10 diagnosis and order
+        qry = h.build_qry_a19(self.pt1.mrn)
+        r_qry = self.c.post("/api/hl7/messages/receive/", {"raw_message": qry}, format="json")
+        self.assertEqual(r_qry.status_code, 200)
+        self.assertTrue(r_qry.data["ok"])
+        self.assertEqual(r_qry.data["ack_code"], "AA")
+        self.assertIn("C25.9", r_qry.data["ack_message"])
+        self.assertEqual(r_qry.data["message"]["direction"], "in")
+        self.assertEqual(r_qry.data["data"]["diagnoses"][0]["code"], "C25.9")
+
+        # 2. Inbound ORU^R01 completes the clinical order without echoing an outbound ORU
+        before_out_oru = Hl7Message.objects.filter(direction="out", message_type="ORU").count()
+        oru = h.build_oru({
+            "mrn": self.pt1.mrn, "last": "A", "first": "B", "dob": "19900101", "gender": "F", "phone": "",
+            "order_id": str(order.id), "order_type": "lab", "result_text": "WBC 6.4 normal",
+        })
+        r_oru = self.c.post("/api/hl7/messages/receive/", {"raw_message": oru}, format="json")
+        self.assertEqual(r_oru.status_code, 200)
+        order.refresh_from_db()
+        self.assertEqual(order.status, ClinicalOrder.Status.COMPLETED)
+        self.assertEqual(order.results.first().result_text, "WBC 6.4 normal")
+        self.assertEqual(Hl7Message.objects.filter(direction="out", message_type="ORU").count(), before_out_oru)
+
+        # 3. Invalid inbound HL7 returns 422 + NACK AE
+        r_bad = self.c.post("/api/hl7/messages/receive/", {"raw_message": "not hl7"}, format="json")
+        self.assertEqual(r_bad.status_code, 422)
+        self.assertEqual(r_bad.data["ack_code"], "AE")
+
+        # 4. Sync endpoint for patient, order, and query
+        r_sync_pt = self.c.post("/api/hl7/messages/sync/", {"kind": "patient", "patient": self.pt1.id}, format="json")
+        self.assertEqual(r_sync_pt.status_code, 201)
+        self.assertEqual(r_sync_pt.data["message"]["trigger_event"], "A08")
+
+        r_sync_ord = self.c.post("/api/hl7/messages/sync/", {"kind": "order", "order": order.id}, format="json")
+        self.assertEqual(r_sync_ord.status_code, 201)
+        self.assertEqual(r_sync_ord.data["message"]["message_type"], "ORM")
+
+        r_sync_q = self.c.post("/api/hl7/messages/sync/", {"kind": "query", "mrn": self.pt1.mrn}, format="json")
+        self.assertEqual(r_sync_q.status_code, 200)
+        self.assertEqual(r_sync_q.data["ack_code"], "AA")
