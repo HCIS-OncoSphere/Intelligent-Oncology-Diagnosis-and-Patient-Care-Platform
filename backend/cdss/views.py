@@ -6,6 +6,8 @@ from pathlib import Path
 from django.db import close_old_connections, transaction
 from django.http import HttpResponse
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -77,7 +79,7 @@ class ReviewLogSerializer(serializers.ModelSerializer):
         model = AIReportReview
         fields = ["id", "reviewer", "reviewer_name", "action", "comment", "created_at"]
 
-    def get_reviewer_name(self, obj):
+    def get_reviewer_name(self, obj) -> str:
         return obj.reviewer.get_full_name() or obj.reviewer.username
 
 
@@ -133,17 +135,17 @@ class ReportSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
-    def get_study_description(self, obj):
+    def get_study_description(self, obj) -> str:
         if obj.study.description:
             return obj.study.description
         parts = [obj.study.modality, obj.study.body_part]
         return " · ".join(p for p in parts if p) or f"Study #{obj.study_id}"
 
-    def get_patient_name(self, obj):
+    def get_patient_name(self, obj) -> str:
         u = obj.study.patient.user
         return u.get_full_name() or u.username
 
-    def get_reviewed_by_name(self, obj):
+    def get_reviewed_by_name(self, obj) -> str | None:
         if not obj.reviewed_by:
             return None
         return obj.reviewed_by.get_full_name() or obj.reviewed_by.username
@@ -164,7 +166,7 @@ class PatientFindingSerializer(serializers.ModelSerializer):
         model = AIFinding
         fields = ["id", "text", "slice_index", "approx_diameter_mm"]
 
-    def get_text(self, obj):
+    def get_text(self, obj) -> str:
         return obj.edited_text or obj.label
 
 
@@ -190,11 +192,12 @@ class PatientReportSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    @extend_schema_field(PatientFindingSerializer(many=True))
     def get_findings(self, obj):
         kept = [f for f in obj.findings.all() if f.review_status != "rejected"]
         return PatientFindingSerializer(kept, many=True).data
 
-    def get_study_description(self, obj):
+    def get_study_description(self, obj) -> str:
         if obj.study.description:
             return obj.study.description
         parts = [obj.study.modality, obj.study.body_part]
@@ -330,6 +333,7 @@ class ReportViewSet(viewsets.ModelViewSet):
             qs = qs.filter(status=st)
         return qs
 
+    @extend_schema(request=AnalyzeIn, responses={201: ReportSerializer, 202: ReportSerializer, 400: OpenApiTypes.OBJECT})
     @action(detail=False, methods=["post"])
     def analyze(self, request):
         """Run lung nodule detection on a study and store results as Pending Review."""
@@ -382,6 +386,7 @@ class ReportViewSet(viewsets.ModelViewSet):
 
         return Response(ReportSerializer(rep).data, status=201)
 
+    @extend_schema(request=ReviewIn, responses={200: ReportSerializer, 400: OpenApiTypes.OBJECT})
     @action(detail=True, methods=["post"])
     @transaction.atomic
     def review(self, request, pk=None):
@@ -452,6 +457,10 @@ class ReportViewSet(viewsets.ModelViewSet):
         rep = self.get_queryset().get(pk=rep.pk)
         return Response(ReportSerializer(rep).data)
 
+    @extend_schema(
+        parameters=[OpenApiParameter("slice", int), OpenApiParameter("wl", float), OpenApiParameter("ww", float)],
+        responses={(200, "image/png"): OpenApiTypes.BINARY, 404: OpenApiTypes.OBJECT},
+    )
     @action(detail=True, methods=["get"], url_path="slice-image")
     def slice_image(self, request, pk=None):
         """Render a single axial DICOM slice as PNG for AI box inspection (never modifies originals)."""

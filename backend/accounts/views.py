@@ -5,7 +5,9 @@ import requests
 from django.conf import settings
 from django.db import IntegrityError, transaction
 
-from rest_framework import generics, permissions, viewsets
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers, generics, permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -65,6 +67,9 @@ class GoogleAuthView(generics.GenericAPIView):
 
     GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 
+    @extend_schema(request=inline_serializer("GoogleCredential", fields={
+        "credential": serializers.CharField(),
+    }), responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT, 502: OpenApiTypes.OBJECT})
     def post(self, request):
         credential = request.data.get("credential")
         if not credential:
@@ -171,11 +176,13 @@ class MeView(APIView):
     """Returns currently authenticated user profile; supports partial self-update via PATCH."""
     permission_classes = [permissions.IsAuthenticated]
 
+    @extend_schema(responses=UserSerializer)
     def get(self, request):
         data = UserSerializer(request.user, context={"request": request}).data
         data["avatar"] = request.user.avatar.url if request.user.avatar else None  # relative, like /api/profile/
         return Response(data)
 
+    @extend_schema(request=UserSerializer, responses=UserSerializer)
     def patch(self, request):
         """Allow users to update their own profile, but block changes to role and is_active."""
         data = request.data.copy()
@@ -221,6 +228,10 @@ class ChangePasswordView(APIView):
     """Signed-in user changes their own password (also clears the "must change" flag of a temporary one)."""
     permission_classes = [permissions.IsAuthenticated]
 
+    @extend_schema(request=inline_serializer("ChangePasswordInput", fields={
+        "current_password": serializers.CharField(write_only=True),
+        "new_password": serializers.CharField(write_only=True),
+    }), responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):
         current = request.data.get("current_password") or ""
         new = request.data.get("new_password") or ""
@@ -243,12 +254,19 @@ class NotificationView(APIView):
     """GET: your latest notifications and the unread count. POST {"ids": [..]} (or no ids): mark as read."""
     permission_classes = [permissions.IsAuthenticated]
 
+    @extend_schema(responses=inline_serializer("Notifications", fields={
+        "unread": serializers.IntegerField(),
+        "results": serializers.ListField(child=serializers.DictField()),
+    }))
     def get(self, request):
         qs = Notification.objects.filter(user=request.user)
         items = [{"id": n.id, "title": n.title, "message": n.message, "link": n.link, "is_read": n.is_read,
                   "created_at": n.created_at} for n in qs[:30]]
         return Response({"unread": qs.filter(is_read=False).count(), "results": items})
 
+    @extend_schema(request=inline_serializer("ReadNotifications", fields={
+        "ids": serializers.ListField(child=serializers.IntegerField(), required=False),
+    }), responses=OpenApiTypes.OBJECT)
     def post(self, request):
         qs = Notification.objects.filter(user=request.user, is_read=False)
         ids = request.data.get("ids")

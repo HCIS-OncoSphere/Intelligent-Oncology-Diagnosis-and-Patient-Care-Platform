@@ -117,6 +117,21 @@ class RecordTests(AccountsTestBase):
         self.client.force_authenticate(self.patient_user)
         self.assertEqual(len(self.c.get("/api/treatment-plans/").data), 1)
 
+    def test_treatment_plan_keeps_the_record_in_the_same_patient_chart(self):
+        self.client.force_authenticate(self.clinical_user)
+        record_id = self.make_record().data["id"]
+        other = self.patient_profile_2.id
+        body = {"patient": other, "type": "chemotherapy", "start_date": "2026-12-01", "record": record_id}
+        invalid = self.c.post("/api/treatment-plans/", body, format="json")
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn("record", invalid.data)
+
+        valid = self.c.post("/api/treatment-plans/", {**body, "patient": self.pt1.id}, format="json")
+        self.assertEqual(valid.status_code, 201)
+        moved = self.c.patch(f"/api/treatment-plans/{valid.data['id']}/", {"patient": other}, format="json")
+        self.assertEqual(moved.status_code, 400)
+        self.assertIn("record", moved.data)
+
     def test_orders_and_results(self):
         self.client.force_authenticate(self.clinical_user)
         o = self.c.post("/api/orders/", dict(patient=self.pt1.id, order_type="lab", description="CBC"), format="json")

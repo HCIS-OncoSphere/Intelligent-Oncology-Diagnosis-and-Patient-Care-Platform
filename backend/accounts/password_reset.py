@@ -12,7 +12,9 @@ import secrets
 from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from rest_framework import permissions
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, inline_serializer
+from rest_framework import serializers, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -47,6 +49,9 @@ class ForgotPasswordView(APIView):
     permission_classes = [permissions.AllowAny]
     throttle_scope = "register"
 
+    @extend_schema(request=inline_serializer("ForgotPasswordInput", fields={
+        "email": serializers.EmailField(),
+    }), responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):
         email = (request.data.get("email") or "").strip().lower()
         if not email:
@@ -69,6 +74,10 @@ class ResetPasswordView(APIView):
     """Step 2: user clicks the link, submits { token, new_password }."""
     permission_classes = [permissions.AllowAny]
 
+    @extend_schema(request=inline_serializer("ResetPasswordInput", fields={
+        "token": serializers.CharField(write_only=True),
+        "new_password": serializers.CharField(write_only=True),
+    }), responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):
         token_str = (request.data.get("token") or "").strip().strip("'\"").rstrip(".,;")
         # Handle Quoted-Printable artifacts from terminal-printed emails (where '=' becomes '=3D' and lines wrap with '=')

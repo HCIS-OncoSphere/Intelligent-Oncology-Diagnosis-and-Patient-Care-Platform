@@ -1,6 +1,6 @@
 from django.db import transaction
 from django.utils import timezone
-from drf_spectacular.utils import extend_schema, inline_serializer
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -12,7 +12,7 @@ from accounts.permissions import IsStaffRole
 from appointments.models import Appointment
 from appointments.views import AppointmentSerializer, AppointmentViewSet
 from billing.models import ICD10Code
-from billing.views import InvoiceSerializer
+from billing.views import InvoiceSerializer, ItemIn
 from patients.models import Patient
 from .models import (ClinicalOrder, MedicalRecord, OrderResult, Prescription, RecordDiagnosis, TreatmentPlan)
 
@@ -61,9 +61,11 @@ class FollowUpAppointmentSerializer(serializers.ModelSerializer):
 class RecordSerializer(serializers.ModelSerializer):
     ai_reports = serializers.SerializerMethodField()
 
-    def get_ai_reports(self, obj):
+    def get_ai_reports(self, obj) -> list[int]:
         return [report.pk for report in obj.aireport_set.all()
-                if report.status in ("accepted", "edited") and report.study.patient_id == obj.patient_id]
+                if report.status in ("accepted", "edited")
+                and report.job_status == "completed"
+                and report.study.patient_id == obj.patient_id]
 
     doctor_name = serializers.StringRelatedField(source="doctor")
     appointment_start_time = serializers.DateTimeField(source="appointment.start_time", read_only=True, allow_null=True)
@@ -80,7 +82,7 @@ class RecordSerializer(serializers.ModelSerializer):
                   "ai_reports", "diagnoses", "prescriptions", "diagnoses_in", "prescriptions_in"]
         read_only_fields = ["doctor", "created_at"]
 
-    def get_diagnoses(self, obj):
+    def get_diagnoses(self, obj) -> list[dict]:
         return [{"icd10_code": d.icd10_code_id, "description": d.icd10_code.description, "is_primary": d.is_primary}
                 for d in obj.diagnoses.all()]
 
@@ -126,6 +128,18 @@ class RecordViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
             return [IsAuthenticated()]
         return super().get_permissions()
 
+    @extend_schema(
+        parameters=[OpenApiParameter("patient", int, description="Required for staff; ignored for patients.")],
+        responses=inline_serializer("PatientChart", fields={
+            "viewer": serializers.IntegerField(),
+            "patient": serializers.IntegerField(),
+            "mrn": serializers.CharField(),
+            "name": serializers.CharField(),
+            "visits": RecordSerializer(many=True),
+            "plans": serializers.ListField(child=serializers.DictField()),
+            "orders": serializers.ListField(child=serializers.DictField()),
+        }),
+    )
     @action(detail=False, methods=["get"])
     def chart(self, request):
         if request.user.role == "patient":
@@ -146,6 +160,9 @@ class RecordViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
             "orders": OrderSerializer(orders, many=True).data,
         })
 
+    @extend_schema(request=inline_serializer("VisitInvoiceInput", fields={
+        "items_in": ItemIn(many=True),
+    }), responses={201: InvoiceSerializer})
     @action(detail=True, methods=["post"])
     def invoice(self, request, pk=None):
         """Generate the invoice for this visit: body {"items_in":[{"service":1,"quantity":1}]}"""
@@ -167,6 +184,10 @@ class PlanSerializer(serializers.ModelSerializer):
         end = d.get("end_date", getattr(self.instance, "end_date", None))
         if start and end and end < start:
             raise serializers.ValidationError("end_date cannot be before start_date.")
+        patient = d.get("patient", getattr(self.instance, "patient", None))
+        record = d.get("record", getattr(self.instance, "record", None))
+        if patient is not None and record is not None and record.patient_id != patient.id:
+            raise serializers.ValidationError({"record": "Medical record belongs to a different patient."})
         return d
 
 
@@ -225,7 +246,7 @@ class OrderSerializer(serializers.ModelSerializer):
                 d["description"] = summary
         return d
 
-    def get_results(self, o):
+    def get_results(self, o) -> list[dict]:
         return [{"id": r.id, "result_text": r.result_text, "reported_at": r.reported_at} for r in o.results.all()]
 
 
@@ -255,6 +276,9 @@ class OrderViewSet(OwnedQuerysetMixin, viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(doctor=current_doctor(self.request))
 
+    @extend_schema(request=inline_serializer("OrderResultInput", fields={
+        "result_text": serializers.CharField(),
+    }), responses=OrderSerializer)
     @action(detail=True, methods=["post"])
     def result(self, request, pk=None):
         order = self.get_object()

@@ -15,6 +15,8 @@ from django.db.models import Count, Q, Sum
 from django.db.models.functions import TruncDate, TruncMonth
 from django.http import HttpResponse
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -52,6 +54,10 @@ class SummaryView(APIView):
     """Aggregations for the dashboards (F7)."""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(
+        parameters=[OpenApiParameter("days", int, default=30, description="Reporting window, clamped to 1–365 days.")],
+        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    )
     def get(self, request):
         try:
             days = max(1, min(365, int(request.query_params.get("days", 30))))
@@ -192,6 +198,10 @@ class ExportView(APIView):
     """CSV export: /api/reports/export/?type=invoices|appointments|patients|diagnoses"""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(
+        parameters=[OpenApiParameter("type", str, enum=EXPORT_TYPES, default="appointments")],
+        responses={(200, "text/csv"): OpenApiTypes.STR, 400: OpenApiTypes.OBJECT},
+    )
     def get(self, request):
         kind = request.query_params.get("type", "appointments")
         if kind not in EXPORT_TYPES:

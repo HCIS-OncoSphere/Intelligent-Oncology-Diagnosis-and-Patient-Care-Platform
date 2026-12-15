@@ -5,9 +5,12 @@ import re
 import requests
 from django.conf import settings
 from django.http import StreamingHttpResponse
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -45,7 +48,7 @@ class StudySerializer(serializers.ModelSerializer):
         fields = ["id", "patient", "patient_name", "patient_mrn", "appointment", "orthanc_study_uid", "modality",
                   "body_part", "description", "study_date", "series", "series_in"]
 
-    def get_patient_name(self, obj):
+    def get_patient_name(self, obj) -> str:
         u = obj.patient.user
         return u.get_full_name() or u.username
 
@@ -99,6 +102,11 @@ class StudyViewSet(viewsets.ModelViewSet):
             qs = qs.filter(patient_id=int(pid))
         return qs
 
+    @extend_schema(request=inline_serializer("DicomStudySyncInput", fields={
+        "mrn": serializers.CharField(),
+        "appointment": serializers.IntegerField(required=False),
+        "order_id": serializers.IntegerField(required=False),
+    }), responses={200: StudySerializer(many=True), 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT, 502: OpenApiTypes.OBJECT})
     @action(detail=False, methods=["post"])
     def sync(self, request):
         mrn = request.data.get("mrn")
@@ -134,6 +142,12 @@ class StudyViewSet(viewsets.ModelViewSet):
             return Response({"detail": "No Orthanc studies match this MRN."}, status=404)
         return Response(self.get_serializer(studies, many=True).data)
 
+    @extend_schema(responses=inline_serializer("DicomViewerConfig", fields={
+        "study_uid": serializers.CharField(),
+        "series_uids": serializers.ListField(child=serializers.CharField()),
+        "dicomweb_root": serializers.CharField(),
+        "read_only": serializers.BooleanField(),
+    }))
     @action(detail=True, methods=["get"], url_path="viewer-config")
     def viewer_config(self, request, pk=None):
         """What the React viewer needs to open this study via the authorised Django DICOMweb proxy."""
@@ -188,11 +202,28 @@ class OrthancStream:
 class DicomWebProxyView(APIView):
     """Authorised DICOMweb proxy forwarding QIDO-RS / WADO-RS requests to Orthanc."""
 
+    permission_classes = [IsAuthenticated]
+
     def perform_content_negotiation(self, request, force=False):
         # Orthanc DICOMweb clients send Accept: application/dicom+json or multipart/related;
         # bypass DRF renderer matching so requests aren't rejected with 406.
         return (self.get_renderers()[0], "application/json")
 
+    @extend_schema(
+        description=(
+            "Forwards QIDO-RS and WADO-RS reads. Patients can read only a registered study they own. "
+            "Send the DICOMweb Accept media type for the resource you are retrieving."
+        ),
+        parameters=[OpenApiParameter("subpath", str, OpenApiParameter.PATH,
+                                     description="DICOMweb resource path, e.g. studies/{StudyInstanceUID}/metadata.")],
+        responses={
+            (200, "application/dicom+json"): OpenApiTypes.ANY,
+            (200, "application/dicom"): OpenApiTypes.BINARY,
+            (200, "multipart/related"): OpenApiTypes.BINARY,
+            (200, "application/octet-stream"): OpenApiTypes.BINARY,
+            **dict.fromkeys((401, 403, 404, 502), OpenApiTypes.OBJECT),
+        },
+    )
     def get(self, request, subpath=""):
         return self._forward(request, subpath)
 
@@ -233,6 +264,14 @@ class DicomWebProxyView(APIView):
         if "Content-Length" in upstream.headers and "Content-Encoding" not in upstream.headers:
             response["Content-Length"] = upstream.headers["Content-Length"]
         return response
+
+
+class DicomWebRootView(DicomWebProxyView):
+    """Reject a bare proxy URL while keeping the resource route in the schema."""
+
+    @extend_schema(exclude=True)
+    def get(self, request):
+        return super().get(request)
 
 
 def _resolve_patient_and_appointment(data):
@@ -276,6 +315,10 @@ class OrthancStudiesView(APIView):
     """Staff-only live inventory of all studies in Orthanc and their OncoSphere link status."""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(responses={200: inline_serializer("OrthancInventory", fields={
+        "studies": serializers.ListField(child=serializers.DictField()),
+        "summary": serializers.DictField(child=serializers.IntegerField()),
+    }), 502: OpenApiTypes.OBJECT})
     def get(self, request):
         try:
             payload = list_orthanc_studies()
@@ -291,6 +334,15 @@ class OrthancLinkView(APIView):
     """Link (or reassign) an existing Orthanc study to an OncoSphere patient without re-uploading."""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(request=inline_serializer("OrthancLinkInput", fields={
+        "orthanc_id": serializers.CharField(),
+        "patient": serializers.IntegerField(),
+        "appointment": serializers.IntegerField(required=False, allow_null=True),
+        "body_part": serializers.CharField(required=False, allow_blank=True),
+        "description": serializers.CharField(required=False, allow_blank=True),
+        "allow_reassign": serializers.BooleanField(required=False),
+        "update_orthanc_tags": serializers.BooleanField(required=False),
+    }), responses={200: StudySerializer, 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT, 502: OpenApiTypes.OBJECT})
     def post(self, request):
         orthanc_id = (request.data.get("orthanc_id") or "").strip()
         if not orthanc_id:
@@ -330,6 +382,11 @@ class OrthancAutoSyncView(APIView):
     """Automatically link every Orthanc study whose DICOM PatientID matches an OncoSphere patient MRN."""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(request=None, responses={200: inline_serializer("OrthancAutoSyncResult", fields={
+        "synced_count": serializers.IntegerField(),
+        "skipped_conflicts": serializers.IntegerField(),
+        "studies": StudySerializer(many=True),
+    }), 502: OpenApiTypes.OBJECT})
     def post(self, request):
         try:
             result = auto_sync_matching_studies(request.user)
@@ -347,6 +404,20 @@ class OrthancUploadView(APIView):
     permission_classes = [IsStaffRole]
     parser_classes = [MultiPartParser, FormParser]
 
+    @extend_schema(request={"multipart/form-data": inline_serializer("OrthancUploadInput", fields={
+        "patient": serializers.IntegerField(),
+        "appointment": serializers.IntegerField(required=False),
+        "files": serializers.ListField(child=serializers.FileField()),
+        "body_part": serializers.CharField(required=False, allow_blank=True),
+        "description": serializers.CharField(required=False, allow_blank=True),
+        "allow_empty": serializers.BooleanField(required=False),
+        "order_id": serializers.IntegerField(required=False),
+    })}, responses={201: inline_serializer("OrthancUploadResult", fields={
+        "uploaded_instances": serializers.IntegerField(),
+        "skipped_files": serializers.IntegerField(),
+        "failed_files": serializers.ListField(child=serializers.CharField()),
+        "studies": StudySerializer(many=True),
+    }), 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT, 502: OpenApiTypes.OBJECT})
     def post(self, request):
         patient, appointment, err = _resolve_patient_and_appointment(request.data)
         if err is not None:
@@ -398,6 +469,12 @@ class OrthancStudyDeleteView(APIView):
     """Permanently delete a study from Orthanc and remove any linked OncoSphere record."""
     permission_classes = [IsStaffRole]
 
+    @extend_schema(responses={200: inline_serializer("OrthancDeleteResult", fields={
+        "orthanc_id": serializers.CharField(),
+        "study_uid": serializers.CharField(allow_blank=True),
+        "deleted_from_orthanc": serializers.BooleanField(),
+        "deleted_from_db": serializers.IntegerField(),
+    }), 400: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT, 502: OpenApiTypes.OBJECT})
     def delete(self, request, orthanc_id):
         try:
             result = delete_orthanc_study(orthanc_id)

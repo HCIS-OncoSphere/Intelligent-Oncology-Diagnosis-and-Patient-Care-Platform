@@ -8,6 +8,8 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.http import FileResponse, Http404
 from django.utils import timezone
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import mixins, permissions, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -137,6 +139,10 @@ class DoctorRegisterView(APIView):
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     throttle_scope = "register"
 
+    @extend_schema(request=DoctorRegisterSerializer, responses={201: inline_serializer("DoctorRegistration", fields={
+        "id": serializers.IntegerField(),
+        "status": serializers.CharField(),
+    }), 400: OpenApiTypes.OBJECT})
     def post(self, request):
         s = DoctorRegisterSerializer(data=request.data)
         s.is_valid(raise_exception=True)

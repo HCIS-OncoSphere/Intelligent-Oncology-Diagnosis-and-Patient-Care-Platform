@@ -16,6 +16,8 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from PIL import Image, ImageOps, UnidentifiedImageError
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import permissions, serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
@@ -351,12 +353,14 @@ class ProfileUpdateSerializer(serializers.Serializer):
 class ProfileView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
+    @extend_schema(responses={200: OpenApiTypes.OBJECT, 404: OpenApiTypes.OBJECT})
     def get(self, request, user_id=None):
         target = request.user if user_id is None else get_object_or_404(User, pk=user_id)
         if not _can_view(request.user, target):
             raise Http404  # don't reveal that the account exists
         return Response(build_profile(request, target))
 
+    @extend_schema(request=ProfileUpdateSerializer, responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     @transaction.atomic
     def patch(self, request, user_id=None):
         if user_id is not None and user_id != request.user.id:
@@ -421,6 +425,10 @@ class ProfilePhotoView(APIView):
             raise serializers.ValidationError({"kind": "Use avatar or cover."})
         return kind
 
+    @extend_schema(request={"multipart/form-data": inline_serializer("ProfilePhotoUpload", fields={
+        "kind": serializers.ChoiceField(choices=("avatar", "cover"), required=False, default="avatar"),
+        "file": serializers.FileField(),
+    })}, responses={201: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT})
     def post(self, request):
         kind = self._kind(request, request.data)
         upload = request.FILES.get("file")
@@ -435,6 +443,11 @@ class ProfilePhotoView(APIView):
             field.storage.delete(old_name)
         return Response(build_profile(request, user), status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        request=None,
+        parameters=[OpenApiParameter("kind", str, enum=("avatar", "cover"), default="avatar")],
+        responses={200: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    )
     def delete(self, request):
         kind = self._kind(request, request.query_params)
         user = request.user

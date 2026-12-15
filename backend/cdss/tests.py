@@ -245,6 +245,9 @@ class CdssTests(AccountsTestBase):
         self.assertEqual(accepted.data["record"], self.record.pk)
         chart = self.client.get(f"/api/records/{self.record.pk}/")
         self.assertEqual(chart.data["ai_reports"], [report_id])
+        AIReport.objects.filter(pk=report_id).update(job_status=AIReport.JobStatus.FAILED)
+        chart = self.client.get(f"/api/records/{self.record.pk}/")
+        self.assertEqual(chart.data["ai_reports"], [])
 
     def test_live_input_and_preview_use_only_verified_study(self):
         from cdss.views import _study_inference, _verified_series_for_study

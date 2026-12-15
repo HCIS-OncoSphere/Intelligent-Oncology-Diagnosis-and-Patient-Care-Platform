@@ -1,8 +1,9 @@
-from django.urls import path, re_path
+from django.urls import path
 from rest_framework.routers import SimpleRouter
 
 from .views import (
     DicomWebProxyView,
+    DicomWebRootView,
     OrthancAutoSyncView,
     OrthancLinkView,
     OrthancStudiesView,
@@ -19,5 +20,7 @@ urlpatterns = router.urls + [
     path("imaging/orthanc-studies/auto-sync/", OrthancAutoSyncView.as_view(), name="orthanc-studies-auto-sync"),
     path("imaging/orthanc-studies/upload/", OrthancUploadView.as_view(), name="orthanc-studies-upload"),
     path("imaging/orthanc-studies/<str:orthanc_id>/", OrthancStudyDeleteView.as_view(), name="orthanc-studies-delete"),
-    re_path(r"^imaging/dicom-web(?:/(?P<subpath>.*))?$", DicomWebProxyView.as_view(), name="dicomweb-proxy"),
+    path("imaging/dicom-web/<path:subpath>", DicomWebProxyView.as_view(), name="dicomweb-proxy"),
+    path("imaging/dicom-web", DicomWebRootView.as_view(), name="dicomweb-root"),
+    path("imaging/dicom-web/", DicomWebRootView.as_view()),
 ]
