@@ -49,25 +49,29 @@ export function InvoicesTab({ invoices, error, onReload }) {
       </div>
 
       <Table
-        head={["Invoice", "Issued", "Due", "Services", "Total", "Paid", "Status", ""]}
+        head={["Invoice", "Issued", "Due", "Services", "ICD-10", "Total", "Paid", "Status", ""]}
         empty="No invoices recorded for this patient."
-        rows={invoices.map((inv) => (
-          <tr key={inv.id}>
-            <td><strong>{inv.invoice_number}</strong></td>
-            <td>{shortDate(inv.issue_date)}</td>
-            <td>{shortDate(inv.due_date)}</td>
-            <td>
-              {(inv.items || []).map((it) => it.service_name).join(", ") || "—"}
-              {inv.visit?.reason && <div><small>{inv.visit.reason}</small></div>}
-            </td>
-            <td>{money(inv.total_amount)}</td>
-            <td>{money(inv.paid_amount)}</td>
-            <td><Badge s={inv.status} /></td>
-            <td>
-              <Link to={`/billing?receipt=${inv.id}`}>Receipt →</Link>
-            </td>
-          </tr>
-        ))}
+        rows={invoices.map((inv) => {
+          const codes = [...new Set((inv.items || []).map((it) => it.icd10_code).filter(Boolean))];
+          return (
+            <tr key={inv.id}>
+              <td><strong>{inv.invoice_number}</strong></td>
+              <td>{shortDate(inv.issue_date)}</td>
+              <td>{shortDate(inv.due_date)}</td>
+              <td>
+                {(inv.items || []).map((it) => it.service_name).join(", ") || "—"}
+                {inv.visit?.reason && <div><small>{inv.visit.reason}</small></div>}
+              </td>
+              <td>{codes.length ? codes.join(", ") : "—"}</td>
+              <td>{money(inv.total_amount)}</td>
+              <td>{money(inv.paid_amount)}</td>
+              <td><Badge s={inv.status} /></td>
+              <td>
+                <Link to={`/billing?receipt=${inv.id}`}>Receipt →</Link>
+              </td>
+            </tr>
+          );
+        })}
       />
     </>
   );

@@ -2,6 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
@@ -11,6 +12,7 @@ from rest_framework.response import Response
 from accounts.permissions import IsBillingReader, IsBillingStaff
 
 from .models import ICD10Code, Invoice, InvoiceItem, Payment, Service
+from .signals import latest_patient_icd10
 
 
 class ICD10Serializer(serializers.ModelSerializer):
@@ -20,9 +22,11 @@ class ICD10Serializer(serializers.ModelSerializer):
 
 
 class ServiceSerializer(serializers.ModelSerializer):
+    icd10_description = serializers.CharField(source="icd10_code.description", read_only=True, default="")
+
     class Meta:
         model = Service
-        fields = "__all__"
+        fields = ["id", "name", "price", "icd10_code", "icd10_description", "is_active", "visit_reason"]
 
     def validate_price(self, value):
         if value < 0:
@@ -49,9 +53,19 @@ class ServiceSerializer(serializers.ModelSerializer):
 
 
 class ICD10ViewSet(viewsets.ModelViewSet):
-    queryset = ICD10Code.objects.all()
     serializer_class = ICD10Serializer
-    permission_classes = [IsBillingReader]
+
+    def get_permissions(self):
+        if self.action in ("list", "retrieve"):
+            return [IsBillingReader()]
+        return [IsBillingStaff()]
+
+    def get_queryset(self):
+        qs = ICD10Code.objects.all().order_by("code")
+        q = (self.request.query_params.get("q") or "").strip()
+        if q:
+            qs = qs.filter(Q(code__icontains=q) | Q(description__icontains=q) | Q(category__icontains=q))
+        return qs
 
 
 class ServiceViewSet(viewsets.ModelViewSet):
@@ -69,7 +83,7 @@ class ServiceViewSet(viewsets.ModelViewSet):
         return [IsBillingStaff()]
 
     def get_queryset(self):
-        qs = Service.objects.all().order_by("id")
+        qs = Service.objects.select_related("icd10_code").all().order_by("id")
         u = self.request.user
         is_admin = u.is_authenticated and u.role in ("admin",)
         wants_all = self.request.query_params.get("all") in ("1", "true")
@@ -96,10 +110,11 @@ class ItemIn(serializers.Serializer):
 
 class ItemOut(serializers.ModelSerializer):
     service_name = serializers.CharField(source="service.name", read_only=True)
+    icd10_description = serializers.CharField(source="icd10_code.description", read_only=True, default="")
 
     class Meta:
         model = InvoiceItem
-        fields = ["id", "service", "service_name", "icd10_code", "quantity", "unit_price", "line_total"]
+        fields = ["id", "service", "service_name", "icd10_code", "icd10_description", "quantity", "unit_price", "line_total"]
 
 
 class PaymentOut(serializers.ModelSerializer):
@@ -155,11 +170,13 @@ class InvoiceSerializer(serializers.ModelSerializer):
         for it in items:
             svc = it["service"]
             line = svc.price * it["quantity"]
-            # ICD-10 fallback chain: explicit code -> service code -> primary diagnosis of the record
+            # ICD-10 fallback chain: explicit code -> service code -> record diagnosis -> patient's latest diagnosis
             code = it.get("icd10_code") or svc.icd10_code
             if code is None and inv.record_id:
                 dx = inv.record.diagnoses.order_by("-is_primary").first()
                 code = dx.icd10_code if dx else None
+            if code is None:
+                code = latest_patient_icd10(inv.patient)
             InvoiceItem.objects.create(invoice=inv, service=svc, icd10_code=code,
                                        quantity=it["quantity"], unit_price=svc.price, line_total=line)
             total += line
@@ -185,13 +202,16 @@ class InvoiceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = (Invoice.objects.select_related("patient__user", "appointment__doctor__user")
-              .prefetch_related("items__service", "payments__recorded_by").order_by("-id"))
+              .prefetch_related("items__service", "items__icd10_code", "payments__recorded_by").order_by("-id"))
         u = self.request.user
         appt = self.request.query_params.get("appointment")  # ?appointment=<id>: the bill of one visit
         if appt:
             if not appt.isdigit():
                 raise serializers.ValidationError({"appointment": ["Must be a whole number."]})
             qs = qs.filter(appointment_id=int(appt))
+        icd10 = (self.request.query_params.get("icd10") or "").strip()
+        if icd10:
+            qs = qs.filter(items__icd10_code__code__iexact=icd10).distinct()
         if u.role not in ("admin", "clinical"):
             return qs.filter(patient__user=u)
         pid = self.request.query_params.get("patient")  # ?patient=<id>: one patient's bills (staff only)

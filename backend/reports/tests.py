@@ -139,3 +139,29 @@ class ReportTests(AccountsTestBase):
         self.assertEqual(self.client.get("/api/reports/export/?type=foo").status_code, 400)
         inv = self.client.get("/api/reports/export/?type=invoices")
         self.assertEqual(inv.status_code, 200 if apps.is_installed("billing") else 400)
+
+    def test_icd10_in_billing_summary_and_csv_exports(self):
+        from billing.models import ICD10Code, Invoice, InvoiceItem, Service
+        from records.models import MedicalRecord, RecordDiagnosis
+
+        c25, _ = ICD10Code.objects.get_or_create(code="C25.9", defaults={"description": "Pancreas"})
+        svc = Service.objects.create(name="Consult", price="500.00", icd10_code=c25)
+        inv = Invoice.objects.create(patient=self.patient_profile_1, total_amount="500.00", due_date=timezone.now().date())
+        InvoiceItem.objects.create(invoice=inv, service=svc, icd10_code=c25, quantity=1, unit_price="500.00", line_total="500.00")
+        rec = MedicalRecord.objects.create(patient=self.patient_profile_1, doctor=self.doctor, notes="Visit")
+        RecordDiagnosis.objects.create(record=rec, icd10_code=c25, is_primary=True)
+
+        self.login_user("admin_test", "AdminPassword123!")
+        summary = self.client.get("/api/reports/summary/").data
+        self.assertEqual(summary["billing_by_icd10"][0]["code"], "C25.9")
+        self.assertEqual(float(summary["billing_by_icd10"][0]["total_billed"]), 500.0)
+
+        inv_csv = self.client.get("/api/reports/export/?type=invoices").content.decode("utf-8-sig")
+        self.assertIn("icd10_codes", inv_csv.splitlines()[0])
+        self.assertIn("C25.9", inv_csv)
+
+        dx_csv = self.client.get("/api/reports/export/?type=diagnoses")
+        self.assertEqual(dx_csv.status_code, 200)
+        dx_text = dx_csv.content.decode("utf-8-sig")
+        self.assertIn("icd10_code,icd10_description,is_primary", dx_text.splitlines()[0])
+        self.assertIn("C25.9", dx_text)

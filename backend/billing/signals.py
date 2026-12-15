@@ -6,6 +6,7 @@ cancelled  -> the invoice is cancelled too, if nothing has been paid on it yet (
 """
 import logging
 
+from django.apps import apps
 from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
@@ -15,6 +16,20 @@ from appointments.models import Appointment
 from .models import Invoice, InvoiceItem, Service
 
 log = logging.getLogger(__name__)
+
+
+def latest_patient_icd10(patient):
+    """Return the patient's most recent primary (or latest) RecordDiagnosis ICD10Code, if records is installed."""
+    if not patient or not apps.is_installed("records"):
+        return None
+    RecordDiagnosis = apps.get_model("records", "RecordDiagnosis")
+    dx = (
+        RecordDiagnosis.objects.filter(record__patient=patient)
+        .select_related("icd10_code")
+        .order_by("-is_primary", "-record__created_at", "-id")
+        .first()
+    )
+    return dx.icd10_code if dx else None
 
 
 def service_for_reason(reason):
@@ -28,9 +43,10 @@ def open_visit_invoice(appt):
     svc = service_for_reason(appt.reason)
     if svc is None or Invoice.objects.filter(appointment=appt).exists():
         return None
+    code = svc.icd10_code or latest_patient_icd10(appt.patient)
     inv = Invoice.objects.create(patient=appt.patient, appointment=appt, total_amount=svc.price,
                                  due_date=timezone.localtime(appt.start_time).date())
-    InvoiceItem.objects.create(invoice=inv, service=svc, icd10_code=svc.icd10_code, quantity=1,
+    InvoiceItem.objects.create(invoice=inv, service=svc, icd10_code=code, quantity=1,
                                unit_price=svc.price, line_total=svc.price)
     return inv
 

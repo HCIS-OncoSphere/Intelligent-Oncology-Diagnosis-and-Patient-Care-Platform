@@ -22,7 +22,7 @@ from accounts.permissions import IsStaffRole
 from appointments.models import Appointment
 from patients.models import Patient
 
-EXPORT_TYPES = ("invoices", "appointments", "patients")
+EXPORT_TYPES = ("invoices", "appointments", "patients", "diagnoses")
 
 
 def _model(app_label, name):
@@ -90,6 +90,7 @@ class SummaryView(APIView):
             "upcoming_appointments": Appointment.objects.filter(start_time__gte=now, status=Appointment.Status.SCHEDULED).count(),
             "no_show_rate": no_show_rate,
             "top_diagnoses": [],
+            "billing_by_icd10": [],
             "invoices_by_status": {},
             "revenue_collected": 0,
             "revenue_outstanding": 0,
@@ -118,6 +119,7 @@ class SummaryView(APIView):
                                       "count": r["n"]} for r in top]
 
         Invoice, Payment = _model("billing", "Invoice"), _model("billing", "Payment")
+        InvoiceItem = _model("billing", "InvoiceItem")
         if Invoice is not None and Payment is not None:
             inv_rows = list(
                 Invoice.objects.values("status")
@@ -137,6 +139,28 @@ class SummaryView(APIView):
             months = (Payment.objects.annotate(m=TruncMonth("paid_at")).values("m")
                       .annotate(total=Sum("amount")).order_by("m"))
             data["revenue_by_month"] = [{"month": r["m"].strftime("%Y-%m"), "total": r["total"]} for r in months]
+            if InvoiceItem is not None:
+                icd_rows = (
+                    InvoiceItem.objects.filter(icd10_code__isnull=False)
+                    .exclude(invoice__status="cancelled")
+                    .values("icd10_code", "icd10_code__description")
+                    .annotate(
+                        count=Count("id"),
+                        invoice_count=Count("invoice_id", distinct=True),
+                        total_billed=Sum("line_total"),
+                    )
+                    .order_by("-total_billed", "-count")[:5]
+                )
+                data["billing_by_icd10"] = [
+                    {
+                        "code": r["icd10_code"],
+                        "description": r["icd10_code__description"],
+                        "count": r["count"],
+                        "invoice_count": r["invoice_count"],
+                        "total_billed": r["total_billed"] or 0,
+                    }
+                    for r in icd_rows
+                ]
 
         ImagingStudy = _model("imaging", "ImagingStudy")
         if ImagingStudy is not None:
@@ -165,7 +189,7 @@ class SummaryView(APIView):
 
 
 class ExportView(APIView):
-    """CSV export: /api/reports/export/?type=invoices|appointments|patients"""
+    """CSV export: /api/reports/export/?type=invoices|appointments|patients|diagnoses"""
     permission_classes = [IsStaffRole]
 
     def get(self, request):
@@ -175,6 +199,9 @@ class ExportView(APIView):
         Invoice = _model("billing", "Invoice")
         if kind == "invoices" and Invoice is None:
             return Response({"detail": "Invoices are not available yet (billing app not installed)."}, status=400)
+        RecordDiagnosis = _model("records", "RecordDiagnosis")
+        if kind == "diagnoses" and RecordDiagnosis is None:
+            return Response({"detail": "Diagnoses are not available yet (records app not installed)."}, status=400)
 
         stamp = timezone.localtime().strftime("%Y%m%d")
         resp = HttpResponse(content_type="text/csv; charset=utf-8")
@@ -182,9 +209,19 @@ class ExportView(APIView):
         resp.write("﻿")  # BOM so Excel opens UTF-8 (Arabic names) correctly
         w = csv.writer(resp)
         if kind == "invoices":
-            w.writerow(["invoice_number", "patient_mrn", "total", "status", "issue_date", "due_date"])
-            for i in Invoice.objects.select_related("patient").order_by("id"):
-                w.writerow([i.invoice_number, i.patient.mrn, i.total_amount, i.status, i.issue_date, i.due_date])
+            w.writerow(["invoice_number", "patient_mrn", "icd10_codes", "icd10_descriptions", "total", "status", "issue_date", "due_date"])
+            for i in Invoice.objects.select_related("patient").prefetch_related("items__icd10_code").order_by("id"):
+                seen_codes = []
+                seen_descs = []
+                for it in i.items.all():
+                    if it.icd10_code_id and it.icd10_code_id not in seen_codes:
+                        seen_codes.append(it.icd10_code_id)
+                        seen_descs.append(f"{it.icd10_code_id}: {it.icd10_code.description}")
+                w.writerow([
+                    i.invoice_number, i.patient.mrn,
+                    "; ".join(seen_codes), "; ".join(seen_descs),
+                    i.total_amount, i.status, i.issue_date, i.due_date,
+                ])
         elif kind == "appointments":
             w.writerow(["id", "patient_mrn", "patient_name", "doctor", "doctor_license", "start", "end", "status",
                         "reason"])
@@ -196,8 +233,27 @@ class ExportView(APIView):
                 w.writerow([a.id, a.patient.mrn, a.patient.user.get_full_name() or a.patient.user.username,
                             str(a.doctor), a.doctor.license_no, timezone.localtime(a.start_time).isoformat(),
                             timezone.localtime(a.end_time).isoformat(), a.status, a.reason])
+        elif kind == "diagnoses":
+            w.writerow(["record_id", "patient_mrn", "patient_name", "doctor", "visit_date", "icd10_code", "icd10_description", "is_primary"])
+            dx_qs = RecordDiagnosis.objects.select_related(
+                "record__patient__user", "record__doctor__user", "icd10_code"
+            ).order_by("-record__created_at", "-is_primary", "id")
+            for d in dx_qs:
+                rec = d.record
+                pt = rec.patient
+                w.writerow([
+                    rec.id, pt.mrn, pt.user.get_full_name() or pt.user.username,
+                    str(rec.doctor), timezone.localtime(rec.created_at).isoformat(),
+                    d.icd10_code_id, d.icd10_code.description, "yes" if d.is_primary else "no",
+                ])
         else:
-            w.writerow(["mrn", "gender", "date_of_birth", "cancer_type", "cancer_stage", "created_at"])
+            primary_dx = {}
+            if RecordDiagnosis is not None:
+                for d in RecordDiagnosis.objects.select_related("record", "icd10_code").order_by("record__patient_id", "-is_primary", "-record__created_at", "-id"):
+                    pid = d.record.patient_id
+                    if pid not in primary_dx:
+                        primary_dx[pid] = f"{d.icd10_code_id} ({d.icd10_code.description})"
+            w.writerow(["mrn", "gender", "date_of_birth", "cancer_type", "cancer_stage", "created_at", "primary_icd10"])
             for p in Patient.objects.order_by("id"):
-                w.writerow([p.mrn, p.gender, p.date_of_birth, p.cancer_type, p.cancer_stage, p.created_at.date()])
+                w.writerow([p.mrn, p.gender, p.date_of_birth, p.cancer_type, p.cancer_stage, p.created_at.date(), primary_dx.get(p.id, "")])
         return resp

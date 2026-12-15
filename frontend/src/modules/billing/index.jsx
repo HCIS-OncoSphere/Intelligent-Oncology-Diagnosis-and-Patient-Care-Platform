@@ -18,14 +18,20 @@ const shortDate = (v) => new Date(v).toLocaleDateString([], { day: "numeric", mo
 function NewInvoice({ onCreated }) {
   const [services] = useList("/services/");
   const [patients] = useList("/patients/");
-  const [patient, setPatient] = useState(""), [service, setService] = useState(""), [qty, setQty] = useState(1);
+  const [icdCodes] = useList("/icd10/");
+  const [patient, setPatient] = useState(""), [service, setService] = useState(""), [icd10, setIcd10] = useState(""), [qty, setQty] = useState(1);
   const [msg, setMsg] = useState(null);
+
+  const selectedService = services.find((s) => String(s.id) === String(service)) || services[0];
 
   const create = async (e) => {
     e.preventDefault();
     try {
-      const inv = await api("/invoices/", { method: "POST", body: { patient, items_in: [{ service: service || services[0]?.id, quantity: Number(qty) }] } });
+      const item = { service: service || services[0]?.id, quantity: Number(qty) };
+      if (icd10) item.icd10_code = icd10;
+      const inv = await api("/invoices/", { method: "POST", body: { patient, items_in: [item] } });
       setMsg({ ok: true, text: `Invoice ${inv.invoice_number} created.` });
+      setIcd10("");
       onCreated();
     } catch (x) { setMsg({ ok: false, text: errorText(x) }); }
   };
@@ -43,6 +49,16 @@ function NewInvoice({ onCreated }) {
         <label>Service
           <select value={service} onChange={(e) => setService(e.target.value)}>
             {services.map((s) => <option key={s.id} value={s.id}>{s.name} ({money(s.price)})</option>)}
+          </select>
+        </label>
+        <label>ICD-10 diagnosis <small>(optional)</small>
+          <select value={icd10} onChange={(e) => setIcd10(e.target.value)}>
+            <option value="">
+              {selectedService?.icd10_code ? `Default (${selectedService.icd10_code})` : "Auto from patient record"}
+            </option>
+            {icdCodes.map((c) => (
+              <option key={c.code} value={c.code}>{c.code} — {c.description}</option>
+            ))}
           </select>
         </label>
         <label>Quantity<input type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} size="4" /></label>
@@ -93,16 +109,18 @@ function Invoices({ me }) {
         ))}
       </div>
       <Table
-        head={["Invoice", ...(staff ? ["Patient"] : []), "For", "Total", "Left to pay", "Status", ""]}
+        head={["Invoice", ...(staff ? ["Patient"] : []), "For", "ICD-10", "Total", "Left to pay", "Status", ""]}
         empty={filter ? "No invoices here." : "No invoices yet. Booking a visit creates one."}
         rows={list.map((i) => {
           const left = Number(i.total_amount) - Number(i.paid_amount);
+          const codes = [...new Set((i.items || []).map((x) => x.icd10_code).filter(Boolean))];
           return (
             <tr key={i.id}>
               <td><b>{i.invoice_number}</b><br /><small>{shortDate(i.issue_date)}</small></td>
               {staff && <td>{i.patient_name}<br /><small>{i.patient_mrn}</small></td>}
               <td>{i.items.map((x) => x.quantity > 1 ? `${x.quantity}× ${x.service_name}` : x.service_name).join(", ")}
                 {i.visit && <><br /><small>Visit {shortDate(i.visit.start_time)} · {i.visit.doctor_name}</small></>}</td>
+              <td>{codes.length ? codes.join(", ") : "—"}</td>
               <td>{money(i.total_amount)}</td>
               <td>{i.status === "pending" ? <b>{money(left)}</b> : "—"}</td>
               <td><Badge s={i.status} /></td>

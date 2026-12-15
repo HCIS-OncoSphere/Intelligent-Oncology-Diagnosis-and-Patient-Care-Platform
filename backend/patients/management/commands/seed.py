@@ -23,8 +23,23 @@ class Command(BaseCommand):
         pu.set_password("Patient12345"); pu.save()
         Patient.objects.get_or_create(user=pu, defaults=dict(date_of_birth=date(1985, 4, 2), gender="M", phone="01000000000", cancer_type="Pancreatic", cancer_stage="II"))
 
-        for code, desc in [("C25.9", "Malignant neoplasm of pancreas, unspecified"), ("C34.90", "Malignant neoplasm of unspecified part of bronchus or lung"), ("Z51.11", "Encounter for antineoplastic chemotherapy"), ("Z51.0", "Encounter for antineoplastic radiation therapy")]:
-            ICD10Code.objects.get_or_create(code=code, defaults=dict(description=desc, category="Neoplasms"))
+        for code, desc, cat in [
+            ("C25.9", "Malignant neoplasm of pancreas, unspecified", "Neoplasms"),
+            ("C34.90", "Malignant neoplasm of unspecified part of bronchus or lung", "Neoplasms"),
+            ("C50.9", "Malignant neoplasm of breast, unspecified", "Neoplasms"),
+            ("C18.9", "Malignant neoplasm of colon, unspecified", "Neoplasms"),
+            ("C61", "Malignant neoplasm of prostate", "Neoplasms"),
+            ("C85.90", "Non-Hodgkin lymphoma, unspecified", "Neoplasms"),
+            ("C91.00", "Acute lymphoblastic leukemia not having achieved remission", "Neoplasms"),
+            ("D05.90", "Unspecified type of carcinoma in situ of unspecified breast", "In situ neoplasms"),
+            ("R91.1", "Solitary pulmonary nodule", "Findings"),
+            ("Z08", "Encounter for follow-up examination after completed treatment for malignant neoplasm", "Follow-up"),
+            ("Z12.31", "Encounter for screening mammogram for malignant neoplasm of breast", "Screening"),
+            ("Z51.0", "Encounter for antineoplastic radiation therapy", "Encounters"),
+            ("Z51.11", "Encounter for antineoplastic chemotherapy", "Encounters"),
+            ("Z51.12", "Encounter for antineoplastic immunotherapy", "Encounters"),
+        ]:
+            ICD10Code.objects.get_or_create(code=code, defaults=dict(description=desc, category=cat))
         # the last value is the booking reason the service is charged for (see billing/signals.py)
         for name, price, code, reason in [
             ("Oncology consultation", "500.00", "C25.9", "Consultation"),

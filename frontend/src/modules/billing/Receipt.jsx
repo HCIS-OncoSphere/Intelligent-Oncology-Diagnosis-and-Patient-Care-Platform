@@ -51,8 +51,12 @@ export function Receipt({ id, onBack, onPay }) {
           <thead><tr><th>Service</th><th>ICD-10</th><th className="num">Qty</th><th className="num">Unit price</th><th className="num">Amount</th></tr></thead>
           <tbody>
             {inv.items.map((x) => (
-              <tr key={x.id}><td>{x.service_name}</td><td>{x.icd10_code || "—"}</td><td className="num">{x.quantity}</td>
-                <td className="num">{money(x.unit_price)}</td><td className="num">{money(x.line_total)}</td></tr>
+              <tr key={x.id}>
+                <td>{x.service_name}</td>
+                <td>{x.icd10_code ? <><b>{x.icd10_code}</b>{x.icd10_description && <><br /><small>{x.icd10_description}</small></>}</> : "—"}</td>
+                <td className="num">{x.quantity}</td>
+                <td className="num">{money(x.unit_price)}</td><td className="num">{money(x.line_total)}</td>
+              </tr>
             ))}
           </tbody>
         </table>

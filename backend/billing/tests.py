@@ -54,6 +54,23 @@ class BillingTests(BaseCase):
         self.assertEqual(self.c.get("/api/icd10/").status_code, 403)
         self.as_doctor()
         self.assertEqual(self.c.get("/api/icd10/").status_code, 200)
+        self.assertEqual(self.c.post("/api/icd10/", dict(code="C50.9", description="Breast"), format="json").status_code, 403)
+        self.as_admin()
+        self.assertEqual(self.c.post("/api/icd10/", dict(code="C50.9", description="Breast"), format="json").status_code, 201)
+        self.assertEqual(len(self.c.get("/api/icd10/?q=Breast").data), 1)
+
+    def test_icd10_fallback_from_patient_diagnosis_and_filter(self):
+        from records.models import MedicalRecord, RecordDiagnosis
+        rec = MedicalRecord.objects.create(patient=self.pt1, doctor=self.doctor, notes="Initial")
+        RecordDiagnosis.objects.create(record=rec, icd10_code_id="C25.9", is_primary=True)
+        svc = Service.objects.create(name="Follow-up visit", price="300.00")  # no default icd10_code
+        self.as_admin()
+        r = self.c.post("/api/invoices/", dict(patient=self.pt1.id, items_in=[dict(service=svc.id)]), format="json")
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(r.data["items"][0]["icd10_code"], "C25.9")
+        self.assertEqual(r.data["items"][0]["icd10_description"], "Pancreas")
+        self.assertEqual(len(self.c.get("/api/invoices/?icd10=C25.9").data), 1)
+        self.assertEqual(len(self.c.get("/api/invoices/?icd10=Z51.11").data), 0)
 
     def test_filter_invoices_by_patient(self):
         svc = Service.objects.create(name="Consult", price="500.00")

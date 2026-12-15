@@ -44,6 +44,7 @@ export function RecordsChart({ me, patient, clinician, embedded = false, refresh
   const [orderAppointments, setOrderAppointments] = useState([]);
   const [orderType, setOrderType] = useState("lab");
   const [imagingItems, setImagingItems] = useState(() => [makeDefaultItem()]);
+  const [icdCodes, setIcdCodes] = useState([]);
   const [filter, setFilter] = useState("all");
   const [followUp, setFollowUp] = useState(null);
   const bump = () => {
@@ -67,6 +68,7 @@ export function RecordsChart({ me, patient, clinician, embedded = false, refresh
   useEffect(() => {
     if (!clinician) return;
     let active = true;
+    api("/icd10/").then(rows => { if (active) setIcdCodes(Array.isArray(rows) ? rows : []); }).catch(() => {});
     api("/doctors/").then(doctors => {
       const doctor = doctors.find(d => d.is_me);
       return doctor ? api(`/appointments/?patient=${patient}&doctor=${doctor.id}`) : [];
@@ -181,9 +183,14 @@ export function RecordsChart({ me, patient, clinician, embedded = false, refresh
     }
   }
   function visit(v) {
+    const diagnoses = [];
+    const primary = (v.code || "").trim();
+    const secondary = (v.code2 || "").trim();
+    if (primary) diagnoses.push({ icd10_code: primary, is_primary: true });
+    if (secondary && secondary !== primary) diagnoses.push({ icd10_code: secondary, is_primary: false });
     return { patient, notes: v.notes, appointment: v.appointment || null,
       follow_up_recommendation: v.follow_up_recommendation.trim(),
-      diagnoses_in: v.code ? [{ icd10_code: v.code.trim(), is_primary: true }] : [],
+      diagnoses_in: diagnoses,
       prescriptions_in: v.medication ? [{ medication: v.medication, dosage: v.dosage, frequency: v.frequency, duration: v.duration }] : [] };
   }
   const { visits: records = [], plans = [], orders = [] } = data || {};
@@ -227,7 +234,15 @@ export function RecordsChart({ me, patient, clinician, embedded = false, refresh
       <legend>Clinical entries</legend>
       <form onSubmit={submit("/records/", visit)}>
         <h3>New visit</h3><label>Visit notes<textarea name="notes" rows={2} required /></label>
-        <Field label="Primary ICD-10 code" name="code" placeholder="C25.9" />
+        <label>Primary ICD-10 code
+          <input list="records-icd10-list" name="code" placeholder="C25.9" />
+          <datalist id="records-icd10-list">
+            {icdCodes.map(c => <option key={c.code} value={c.code}>{c.code} — {c.description}</option>)}
+          </datalist>
+        </label>
+        <label>Secondary ICD-10 code (optional)
+          <input list="records-icd10-list" name="code2" placeholder="e.g. Z51.11" />
+        </label>
         <label className="records-appointment">Linked appointment (optional)
           <select name="appointment" aria-label="Linked appointment (optional)" disabled={!appointments?.length}>
             <option value="">{appointments?.length ? "No linked appointment" : "No eligible appointments"}</option>

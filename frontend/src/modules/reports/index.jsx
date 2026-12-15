@@ -90,8 +90,13 @@ function Reports() {
         </button>
         <div className="spacer" />
         <div className="export-row">
-          {["appointments", "patients", "invoices"].map((t) => (
-            <button key={t} className="with-icon" onClick={() => download(t)} disabled={t === "invoices" && !billing} title={`Download ${t} as CSV`}>
+          {[
+            ["appointments", false],
+            ["patients", false],
+            ["diagnoses", !records],
+            ["invoices", !billing],
+          ].map(([t, disabled]) => (
+            <button key={t} className="with-icon" onClick={() => download(t)} disabled={disabled} title={`Download ${t} as CSV`}>
               <DownloadIcon /> {t[0].toUpperCase() + t.slice(1)} CSV
             </button>
           ))}
@@ -125,6 +130,8 @@ function Reports() {
         <Chart title="Patients by cancer type" data={pairs(s.patients_by_cancer_type)} />
         <Chart title="Top diagnoses (ICD-10)" data={s.top_diagnoses.map((d) => ({ label: `${d.code} ${d.description || ""}`.trim(), value: d.count }))}
           note={records ? "No diagnoses recorded yet." : "Available when the records module is merged."} />
+        {billing && <Chart title="Billing by ICD-10 (revenue)" data={(s.billing_by_icd10 || []).map((d) => ({ label: `${d.code} ${d.description || ""}`.trim(), value: Number(d.total_billed || 0) }))}
+          note="No ICD-10 coded invoice items yet." />}
         <Chart title="Invoices by status" data={pairs(s.invoices_by_status)} note={billing ? "No invoices yet." : "Available when the billing module is merged."} />
         {billing && <Chart title="Revenue by month" data={s.revenue_by_month.map((r) => ({ label: r.month, value: Number(r.total) }))} />}
       </div>
