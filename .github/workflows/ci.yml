@@ -1,4 +1,4 @@
-# Runs on every push and pull request: backend tests, inference service & Orthanc tests, frontend build.
+# Runs on every push and pull request: backend tests, HL7/Orthanc script tests, frontend build.
 name: CI
 on:
   push:
@@ -26,26 +26,25 @@ jobs:
         working-directory: backend
         run: |
           python manage.py check
-          python manage.py test accounts patients appointments records imaging integration cdss reports
+          python manage.py test accounts patients appointments billing records imaging integration administration cdss reports
+      - name: Run standalone HL7 MLLP service tests
+        working-directory: hl7_service
+        run: python -m unittest test_hl7 -v
 
-  cdss-service:
+  orthanc-scripts:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install Orthanc script & CDSS dependencies
+      - name: Install Orthanc script dependencies
         run: |
           python -m pip install --upgrade pip
           pip install pydicom requests
-          if [ -f cdss_service/requirements.txt ]; then pip install -r cdss_service/requirements.txt; fi
       - name: Run Orthanc upload script tests
         run: |
           if [ -f scripts/test_orthanc_upload.py ]; then python scripts/test_orthanc_upload.py; fi
-      - name: Run CDSS inference service tests (when merged)
-        run: |
-          if [ -f cdss_service/test_service.py ]; then (cd cdss_service && python -m unittest test_service); fi
 
   frontend:
     runs-on: ubuntu-latest

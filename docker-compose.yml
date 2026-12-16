@@ -1,7 +1,7 @@
-# Phase 3 services:
+# Infrastructure services:
 #   Orthanc (DICOM archive + DICOMweb)   http://localhost:8042   login: oncosphere / change-me
-#   CDSS inference service               http://localhost:8001/docs
-#   Django and React run locally:        python manage.py runserver  |  npm run dev
+#   Django (API, CDSS, HL7) & React run locally:
+#     python manage.py runserver  |  python manage.py run_hl7_server  |  npm run dev
 
 services:
   orthanc:
@@ -15,20 +15,6 @@ services:
       - orthanc-data:/var/lib/orthanc/db
     environment:
       DICOM_WEB_PLUGIN_ENABLED: "true"
-    restart: unless-stopped
-
-  cdss:
-    build: ./cdss_service
-    container_name: oncosphere-cdss
-    profiles: ["cdss"]
-    ports:
-      - "8001:8001"
-    environment:
-      ORTHANC_URL: http://orthanc:8042
-      ORTHANC_USER: ${ORTHANC_USER:-oncosphere}
-      ORTHANC_PASSWORD: ${ORTHANC_PASSWORD:-change-me}
-    depends_on:
-      - orthanc
     restart: unless-stopped
 
 volumes:
