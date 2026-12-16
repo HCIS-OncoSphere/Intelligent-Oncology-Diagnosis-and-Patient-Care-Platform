@@ -595,6 +595,118 @@
               }
             }
           ]
+        },
+        {
+          "name": "Sync patient via HL7 (ADT^A08)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/hl7/messages/sync/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "hl7",
+                "messages",
+                "sync",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{onco_doctor_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"patient\",\n  \"patient\": {{onco_patient_id}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 201', function () { pm.expect([201]).to.include(pm.response.code); });",
+                  "pm.test('Captures MRN', function () { const j = pm.response.json(); pm.collectionVariables.set('onco_patient_mrn', String(j.message.patient_mrn)); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Receive inbound QRY^A19 -> ADR^A19",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/hl7/messages/receive/",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "hl7",
+                "messages",
+                "receive",
+                ""
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{onco_doctor_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"raw_message\": \"MSH|^~\\\\&|EMR_CLIENT|HOSPITAL|ONCOSPHERE|HOSPITAL|20261215120000||QRY^A19|POSTMAN-QRY-1|P|2.5\\rQRD|20261215120000|R|I|Q1|||1^RD|{{onco_patient_mrn}}|DEM\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.expect([200]).to.include(pm.response.code); });",
+                  "pm.test('ACK is AA', function () { pm.expect(pm.response.json().ack_code).to.eql('AA'); });"
+                ]
+              }
+            }
+          ]
         }
       ]
     }

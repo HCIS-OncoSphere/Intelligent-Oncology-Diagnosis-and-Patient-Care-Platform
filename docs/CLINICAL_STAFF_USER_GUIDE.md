@@ -66,8 +66,9 @@ The **Patients** module is the primary clinician workspace tying together every 
 - **Pending imaging orders:** Any `ordered` imaging requests appear at the top. Upload DICOM files via **Orthanc Sync** (`/orthanc-sync`) if needed, then click **Sync from Orthanc** on the order to link the study, mark the order fulfilled, and open it in the viewer.
 - **Imaging studies & embedded DICOM viewer:** Studies display clear **Ready** / **Awaiting scan** status. Click any ready study row to load it into the interactive **Cornerstone3D DICOM viewer** right inside the chart:
   - Scroll through CT/MRI slices using the mouse wheel or slice slider.
-  - Adjust **Window/Level** (brightness/contrast presets such as Lung, Soft Tissue, Bone).
-  - Use **Zoom**, **Pan**, **Reset**, and measurement/annotation tools to inspect lesions.
+  - Adjust **Window/Level**, **MPR (Axial/Coronal/Sagittal)**, **3D Volume Rendering**, and **Image Enhancement** filters (sharpening, smoothing, noise reduction).
+  - Use **Zoom**, **Pan**, **Rotate**, **Compare Mode** (side-by-side studies), and measurement/annotation tools to inspect lesions.
+  - Open **Notes & Record** in the viewer toolbar to save radiology clinical notes, capture an annotated slice snapshot, and attach them directly to a patient **Medical Record**.
 
 ### Tab 4 — AI Reports (`?tab=ai`)
 > **Clinical Safety Rule:** AI outputs are decision-support drafts only. They **never** become part of the official medical record until a clinician reviews and explicitly accepts or edits them.
@@ -103,9 +104,9 @@ Clinical staff and administrators can monitor clinic activity and AI performance
    - *Imaging studies by modality* (CT, MRI, PET, X-ray, Ultrasound, Other).
    - *AI reports by review status* (Pending review, Accepted, Edited, Rejected).
    - *Appointments by status*, *Appointments per day*, and *Appointments by doctor*.
-   - *Patients by gender*, *Patients by cancer type*, and *Top diagnoses (ICD-10)*.
+   - *Patients by gender*, *Patients by cancer type*, *Top diagnoses (ICD-10)*, and *Billing by ICD-10 (revenue)*.
    - *Invoices by status* and *Revenue by month*.
-4. **CSV Export:** Click **Appointments CSV**, **Patients CSV**, or **Invoices CSV** to download a dated `.csv` file for offline reporting or clinical meetings.
+4. **CSV Export:** Click **Appointments CSV**, **Patients CSV**, **Diagnoses CSV**, or **Invoices CSV** to download a dated `.csv` file with standardized ICD-10 coding for offline reporting or clinical meetings.
 
 ---
 
