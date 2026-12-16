@@ -66,6 +66,9 @@ class AIFinding(models.Model):
     review_status = models.CharField(max_length=15, default="pending_review")
     edited_text = models.TextField(blank=True)
 
+    class Meta:
+        ordering = ["id"]
+
     def __str__(self):
         return f"{self.label} ({self.confidence:.2f})"
 

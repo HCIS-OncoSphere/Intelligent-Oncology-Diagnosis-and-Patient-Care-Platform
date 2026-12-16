@@ -4,6 +4,7 @@ import threading
 from pathlib import Path
 
 from django.db import close_old_connections, transaction
+from django.db.models import Prefetch
 from django.http import HttpResponse
 from django.utils import timezone
 from drf_spectacular.types import OpenApiTypes
@@ -319,7 +320,10 @@ class ReportViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = (
             AIReport.objects.select_related("study", "study__patient__user", "model", "reviewed_by")
-            .prefetch_related("findings", "reviews__reviewer")
+            .prefetch_related(
+                Prefetch("findings", queryset=AIFinding.objects.order_by("id")),
+                "reviews__reviewer",
+            )
             .order_by("-id")
         )
         sid = self.request.query_params.get("study")
@@ -527,6 +531,6 @@ class MyReportViewSet(viewsets.ReadOnlyModelViewSet):
                 job_status=AIReport.JobStatus.COMPLETED,
             )
             .select_related("study", "study__patient", "model")
-            .prefetch_related("findings")
+            .prefetch_related(Prefetch("findings", queryset=AIFinding.objects.order_by("id")))
             .order_by("-reviewed_at", "-id")
         )
