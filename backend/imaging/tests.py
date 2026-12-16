@@ -692,3 +692,59 @@ class ImagingTests(BaseCase):
         self.assertEqual([row["orthanc_study_uid"] for row in res.data], ["1.2.840.602"])
         self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid="1.2.840.601").patient_id, self.pt1.id)
         self.assertEqual(ImagingStudy.objects.get(orthanc_study_uid="1.2.840.602").patient_id, self.pt2.id)
+
+    def test_annotations_notes_snapshot_and_record_link(self):
+        import base64
+        import tempfile
+        from django.test import override_settings
+        from records.models import MedicalRecord
+
+        # 1x1 valid transparent PNG
+        tiny_png_b64 = base64.b64encode(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
+            b"\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+        ).decode()
+
+        with tempfile.TemporaryDirectory() as tmpdir, override_settings(PRIVATE_MEDIA_ROOT=tmpdir):
+            self.as_doctor()
+            st = self.c.post("/api/imaging/studies/", self.body("1.2.840.901"), format="json").data
+            other_rec = MedicalRecord.objects.create(patient=self.pt2, doctor=self.doctor, notes="Other patient")
+
+            # Reject linking another patient's MedicalRecord
+            bad = self.c.put(
+                f"/api/imaging/studies/{st['id']}/annotations/",
+                {"series_uid": "s1", "annotations": [], "notes": "Bad", "record": other_rec.id},
+                format="json",
+            )
+            self.assertEqual(bad.status_code, 400)
+
+            # Save annotations + clinical notes + snapshot + auto-create MedicalRecord
+            res = self.c.put(
+                f"/api/imaging/studies/{st['id']}/annotations/",
+                {
+                    "series_uid": "s1",
+                    "annotations": [{"annotationUID": "ann-1", "metadata": {"toolName": "Length"}}],
+                    "notes": "12mm RUL nodule measured on axial slice",
+                    "create_record": True,
+                    "snapshot_data": f"data:image/png;base64,{tiny_png_b64}",
+                },
+                format="json",
+            )
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertEqual(res.data["notes"], "12mm RUL nodule measured on axial slice")
+            self.assertTrue(res.data["has_snapshot"])
+            self.assertIsNotNone(res.data["record"])
+
+            # Linked MedicalRecord exposes imaging_annotations + snapshot_url
+            rec_data = self.c.get(f"/api/records/{res.data['record']}/").data
+            self.assertEqual(len(rec_data["imaging_annotations"]), 1)
+            self.assertEqual(rec_data["imaging_annotations"][0]["notes"], "12mm RUL nodule measured on axial slice")
+            self.assertEqual(rec_data["imaging_annotations"][0]["annotation_count"], 1)
+
+            # Owning patient can view snapshot; other patient gets 404
+            self.as_p1()
+            snap_ok = self.c.get(res.data["snapshot_url"])
+            self.assertEqual(snap_ok.status_code, 200)
+            self.assertEqual(snap_ok["Content-Type"], "image/png")
+            self.as_p2()
+            self.assertEqual(self.c.get(res.data["snapshot_url"]).status_code, 404)

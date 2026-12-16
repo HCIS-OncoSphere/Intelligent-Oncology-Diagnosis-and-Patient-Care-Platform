@@ -261,6 +261,13 @@ export function EmbeddedDicomViewer({
   const [compareStudyId, setCompareStudyId] = useState("");
   const [syncCompare, setSyncCompare] = useState(true);
 
+  const [showNotes, setShowNotes] = useState(false);
+  const [studyNotes, setStudyNotes] = useState("");
+  const [linkedRecordId, setLinkedRecordId] = useState("");
+  const [patientRecords, setPatientRecords] = useState([]);
+  const [includeSnapshot, setIncludeSnapshot] = useState(true);
+  const [savedSnapshotUrl, setSavedSnapshotUrl] = useState(null);
+
   const hasMpr = viewMode === "mpr" || viewMode === "mpr3d";
   const has3d = viewMode === "3d" || viewMode === "mpr3d";
   const activeSyncId = isCompareChild ? syncGroupId : compareOpen && syncCompare ? ownSyncId : null;
@@ -298,6 +305,31 @@ export function EmbeddedDicomViewer({
   const activeSeriesUid = cfg?.series_uids?.[selectedSeries] || seriesList[selectedSeries]?.orthanc_series_uid || null;
   const activeStudyUid = cfg?.study_uid || study?.orthanc_study_uid || null;
   const dicomwebRoot = cfg?.dicomweb_root || null;
+
+  // Load saved clinical notes & MedicalRecord link for this study/series
+  useEffect(() => {
+    if (!study?.id || isCompareChild) return;
+    let active = true;
+    api(`/imaging/studies/${study.id}/annotations/?series_uid=${encodeURIComponent(activeSeriesUid || "")}`)
+      .then((res) => {
+        if (!active) return;
+        setStudyNotes(res?.notes || "");
+        setLinkedRecordId(res?.record ? String(res.record) : "");
+        setSavedSnapshotUrl(res?.snapshot_url || null);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [study?.id, activeSeriesUid, isCompareChild]);
+
+  // Load patient's medical records when clinician opens the Notes & Record panel
+  useEffect(() => {
+    if (!showNotes || effectiveReadOnly || isCompareChild || !study?.patient) return;
+    let active = true;
+    api(`/records/?patient=${study.patient}`)
+      .then((rows) => { if (active) setPatientRecords(Array.isArray(rows) ? rows : []); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [showNotes, effectiveReadOnly, isCompareChild, study?.patient]);
 
   // 2. Initialize Cornerstone3D & load Stack / MPR / 3D Volume when study/series/viewMode changes
   useEffect(() => {
@@ -994,7 +1026,32 @@ export function EmbeddedDicomViewer({
     }
   };
 
-  const saveAnnotations = async () => {
+  const captureAnnotatedPng = () => {
+    try {
+      const stage = stageRef.current;
+      if (!stage) return null;
+      const canvases = Array.from(stage.querySelectorAll("canvas"));
+      if (!canvases.length) return null;
+      const base = canvases[0];
+      if (!base.width || !base.height) return null;
+      const out = document.createElement("canvas");
+      out.width = base.width;
+      out.height = base.height;
+      const ctx = out.getContext("2d");
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, out.width, out.height);
+      for (const c of canvases) {
+        if (c.width && c.height) {
+          ctx.drawImage(c, 0, 0, out.width, out.height);
+        }
+      }
+      return out.toDataURL("image/png");
+    } catch {
+      return null;
+    }
+  };
+
+  const saveAnnotations = async (withSnapshot = false) => {
     if (!study?.id || effectiveReadOnly) return;
     setSaveStatus("saving");
     try {
@@ -1004,10 +1061,33 @@ export function EmbeddedDicomViewer({
         (a) => isSavableAnnotation(a) && (!fuid || a?.metadata?.FrameOfReferenceUID === fuid)
       );
       const payload = scoped.map((a) => toPlainJson(a));
-      await api(`/imaging/studies/${study.id}/annotations/`, {
+      const body = {
+        series_uid: activeSeriesUid || "",
+        annotations: payload,
+        notes: studyNotes,
+      };
+      if (linkedRecordId === "__new__") {
+        body.create_record = true;
+      } else {
+        body.record = linkedRecordId ? Number(linkedRecordId) : null;
+      }
+      if (withSnapshot && includeSnapshot) {
+        const snap = captureAnnotatedPng();
+        if (snap) body.snapshot_data = snap;
+      }
+      const saved = await api(`/imaging/studies/${study.id}/annotations/`, {
         method: "PUT",
-        body: { series_uid: activeSeriesUid || "", annotations: payload },
+        body,
       });
+      if (saved?.record) {
+        setLinkedRecordId(String(saved.record));
+        if (study?.patient) {
+          api(`/records/?patient=${study.patient}`).then((rows) => {
+            if (Array.isArray(rows)) setPatientRecords(rows);
+          }).catch(() => {});
+        }
+      }
+      if (saved?.snapshot_url) setSavedSnapshotUrl(saved.snapshot_url);
       setSaveError(null);
       setSaveStatus("saved");
       setTimeout(() => setSaveStatus("idle"), 2000);
@@ -1198,7 +1278,7 @@ export function EmbeddedDicomViewer({
             <button
               type="button"
               className={`dv-save-btn${saveStatus === "saved" ? " saved" : saveStatus === "error" ? " error" : ""}`}
-              onClick={saveAnnotations}
+              onClick={() => saveAnnotations(true)}
               disabled={saveStatus === "saving"}
               title={saveStatus === "error" && saveError ? `Save failed: ${saveError}` : "Save measurements & annotations to database"}
               aria-label="Save measurements and annotations"
@@ -1213,6 +1293,18 @@ export function EmbeddedDicomViewer({
                   ? "Error"
                   : "Save"}
               </span>
+            </button>
+          )}
+          {!effectiveReadOnly && !isCompareChild && (
+            <button
+              type="button"
+              className={`dv-icon-btn${showNotes ? " active" : ""}`}
+              onClick={() => setShowNotes((v) => !v)}
+              aria-expanded={showNotes}
+              title="Clinical notes & attach annotated scan to patient record"
+              aria-label="Clinical notes and record link"
+            >
+              <Icon name="clipboard" size={15} />
             </button>
           )}
           {!effectiveReadOnly && !isCompareChild && (
@@ -1414,6 +1506,68 @@ export function EmbeddedDicomViewer({
           </div>
         )}
       </div>
+
+      {!effectiveReadOnly && showNotes && !isCompareChild && (
+        <div
+          style={{
+            padding: "10px 14px",
+            borderTop: "1px solid rgba(148,163,184,0.25)",
+            borderBottom: "1px solid rgba(148,163,184,0.25)",
+            background: "rgba(15,23,42,0.85)",
+            color: "#e2e8f0",
+            display: "grid",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>Radiology Note &amp; Patient Record Link</strong>
+            {savedSnapshotUrl && (
+              <small style={{ color: "#93c5fd" }}>Annotated snapshot saved with study</small>
+            )}
+          </div>
+          <textarea
+            rows={2}
+            value={studyNotes}
+            onChange={(e) => setStudyNotes(e.target.value)}
+            placeholder="Enter radiology observations, lesion measurements summary, or clinical notes…"
+            style={{ width: "100%", borderRadius: 6, padding: 8, background: "#0f172a", color: "#f8fafc", border: "1px solid #334155" }}
+          />
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+              <span>Attach to medical record:</span>
+              <select
+                value={linkedRecordId}
+                onChange={(e) => setLinkedRecordId(e.target.value)}
+                style={{ borderRadius: 6, padding: "4px 8px", background: "#0f172a", color: "#f8fafc", border: "1px solid #334155" }}
+              >
+                <option value="">Not linked to a visit record</option>
+                <option value="__new__">+ Create new medical record from this note</option>
+                {patientRecords.map((r) => (
+                  <option key={r.id} value={String(r.id)}>
+                    Record #{r.id} ({new Date(r.created_at).toLocaleDateString()}) — {(r.notes || "").slice(0, 40)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+              <input
+                type="checkbox"
+                checked={includeSnapshot}
+                onChange={(e) => setIncludeSnapshot(e.target.checked)}
+              />
+              Capture annotated slice snapshot
+            </label>
+            <button
+              type="button"
+              className="primary sm"
+              disabled={saveStatus === "saving"}
+              onClick={() => saveAnnotations(true)}
+            >
+              {saveStatus === "saving" ? "Saving…" : "Save Annotations & Note"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {!effectiveReadOnly && showMeta && cfg && (
         <pre className="dv-meta">{JSON.stringify(cfg, null, 2)}</pre>

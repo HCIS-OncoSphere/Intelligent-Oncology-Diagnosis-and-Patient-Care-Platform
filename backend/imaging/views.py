@@ -1,10 +1,14 @@
 """Imaging module (owner: Aliaa). Phase 2 = study registry + viewer config.
 Phase 3 = DICOMweb proxy, annotations, comparison."""
+import base64
 import re
+import uuid
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
-from django.http import StreamingHttpResponse
+from django.core.files.base import ContentFile
+from django.http import HttpResponse, StreamingHttpResponse
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
 from rest_framework import serializers, viewsets
@@ -17,6 +21,7 @@ from rest_framework.views import APIView
 from accounts.permissions import IsStaffRole
 from appointments.models import Appointment
 from patients.models import Patient
+from records.models import MedicalRecord
 from .models import ImagingSeries, ImagingStudy, StudyAnnotation
 from .sync import (
     UploadValidationError,
@@ -80,7 +85,7 @@ class StudyViewSet(viewsets.ModelViewSet):
     http_method_names = ["get", "post", "put", "patch", "head", "options"]
 
     def get_permissions(self):
-        read_actions = ("list", "retrieve", "viewer_config")
+        read_actions = ("list", "retrieve", "viewer_config", "snapshot")
         if self.action in read_actions or (self.action == "annotations" and self.request.method == "GET"):
             return super().get_permissions()
         return [IsStaffRole()]
@@ -161,31 +166,111 @@ class StudyViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get", "put", "post"], url_path="annotations")
     def annotations(self, request, pk=None):
-        """Get or save Cornerstone3D measurements and annotations for a study/series."""
+        """Get or save Cornerstone3D measurements, clinical notes, snapshot, and MedicalRecord link."""
         st = self.get_object()
+
+        def serialize_ann(obj, series_uid):
+            has_snap = bool(obj and obj.snapshot)
+            snap_url = (
+                f"/api/imaging/studies/{st.id}/snapshot/?series_uid={quote(series_uid)}"
+                if has_snap
+                else None
+            )
+            return {
+                "series_uid": series_uid,
+                "annotations": obj.data if obj else [],
+                "notes": obj.notes if obj else "",
+                "record": obj.record_id if obj else None,
+                "has_snapshot": has_snap,
+                "snapshot_url": snap_url,
+                "updated_at": obj.updated_at if obj else None,
+            }
+
         if request.method == "GET":
             series_uid = (request.query_params.get("series_uid") or "").strip()
             obj = StudyAnnotation.objects.filter(study=st, series_uid=series_uid).first()
-            return Response({
-                "series_uid": series_uid,
-                "annotations": obj.data if obj else [],
-                "updated_at": obj.updated_at if obj else None,
-            })
+            return Response(serialize_ann(obj, series_uid))
 
         series_uid = (request.data.get("series_uid") or "").strip()
+        existing = StudyAnnotation.objects.filter(study=st, series_uid=series_uid).first()
+
         items = request.data.get("annotations")
-        if not isinstance(items, list):
+        if items is None:
+            items = existing.data if existing else []
+        elif not isinstance(items, list):
             return Response({"annotations": ["Must be a list of annotation objects."]}, status=400)
+
+        notes = existing.notes if existing else ""
+        if "notes" in request.data:
+            notes = str(request.data.get("notes") or "").strip()
+
+        record_id = existing.record_id if existing else None
+        if "record" in request.data:
+            raw_rec = request.data.get("record")
+            if raw_rec in (None, ""):
+                record_id = None
+            else:
+                try:
+                    rec_pk = int(raw_rec)
+                except (TypeError, ValueError):
+                    return Response({"record": ["Must be a valid medical record ID."]}, status=400)
+                rec = MedicalRecord.objects.filter(pk=rec_pk).first()
+                if rec is None:
+                    return Response({"record": ["Medical record not found."]}, status=404)
+                if rec.patient_id != st.patient_id:
+                    return Response({"record": ["Medical record belongs to a different patient."]}, status=400)
+                record_id = rec.pk
+        elif request.data.get("create_record"):
+            doctor = getattr(request.user, "doctor", None)
+            if doctor is None:
+                return Response({"create_record": ["Only users with a doctor profile can create a medical record."]}, status=400)
+            note_body = notes or f"Annotated {st.modality} {st.body_part or 'imaging'} ({st.study_date})"
+            rec = MedicalRecord.objects.create(
+                patient=st.patient,
+                doctor=doctor,
+                appointment=st.appointment,
+                notes=note_body,
+            )
+            record_id = rec.pk
+
         obj, _ = StudyAnnotation.objects.update_or_create(
             study=st,
             series_uid=series_uid,
-            defaults={"data": items, "created_by": request.user},
+            defaults={
+                "data": items,
+                "notes": notes,
+                "record_id": record_id,
+                "created_by": request.user,
+            },
         )
-        return Response({
-            "series_uid": obj.series_uid,
-            "annotations": obj.data,
-            "updated_at": obj.updated_at,
-        })
+
+        snap_data = request.data.get("snapshot_data")
+        if isinstance(snap_data, str) and snap_data.strip():
+            raw_b64 = snap_data.strip()
+            if raw_b64.startswith("data:image/png;base64,"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            try:
+                png_bytes = base64.b64decode(raw_b64, validate=True)
+            except Exception:
+                return Response({"snapshot_data": ["Invalid base64 PNG image."]}, status=400)
+            if len(png_bytes) > 5 * 1024 * 1024:
+                return Response({"snapshot_data": ["Snapshot exceeds 5 MB limit."]}, status=400)
+            if obj.snapshot:
+                obj.snapshot.delete(save=False)
+            obj.snapshot.save(f"study_{st.id}_{uuid.uuid4().hex[:8]}.png", ContentFile(png_bytes), save=True)
+
+        return Response(serialize_ann(obj, series_uid))
+
+    @action(detail=True, methods=["get"], url_path="snapshot")
+    def snapshot(self, request, pk=None):
+        """Serve the saved annotated PNG snapshot for this study/series."""
+        st = self.get_object()
+        series_uid = (request.query_params.get("series_uid") or "").strip()
+        obj = StudyAnnotation.objects.filter(study=st, series_uid=series_uid).first()
+        if not obj or not obj.snapshot:
+            return Response({"detail": "No annotated snapshot saved."}, status=404)
+        with obj.snapshot.open("rb") as f:
+            return HttpResponse(f.read(), content_type="image/png")
 
 
 class OrthancStream:

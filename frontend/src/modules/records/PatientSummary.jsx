@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { createPortal } from "react-dom";
+import { authFetch } from "../../shared/authFetch.js";
 import { Badge, Table } from "../../shared/ui.jsx";
 import "./records.css";
 
@@ -9,14 +11,49 @@ const diagnosesText = record => (record.diagnoses || []).map(d => `${d.icd10_cod
 const prescriptionsText = record => (record.prescriptions || []).map(p =>
   [p.medication, p.dosage, p.frequency, p.duration, p.instructions].filter(Boolean).join(" · ")).join(", ");
 
+function SnapshotButton({ url, label }) {
+  const [busy, setBusy] = useState(false);
+  const open = async () => {
+    setBusy(true);
+    try {
+      const res = await authFetch(url);
+      if (!res.ok) return;
+      const blobUrl = URL.createObjectURL(await res.blob());
+      window.open(blobUrl, "_blank", "noopener");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button type="button" className="sm" disabled={busy} onClick={open}>
+      {busy ? "Opening…" : label}
+    </button>
+  );
+}
+
 export function HistoryTable({ records, empty, onBook }) {
   return <Table head={["Visit date", "Doctor", "Visit notes", "Diagnoses", "Prescriptions", "Follow-up"]} empty={empty}
     rows={records.map(record => {
       const booking = record.follow_up_appointment;
+      const imgs = record.imaging_annotations || [];
       return <tr key={record.id}>
         <td>{dateTime(visitDate(record))}{record.appointment && <small>Appointment #{record.appointment}</small>}</td>
         <td>{record.doctor_name}</td>
-        <td>{record.notes || "—"}</td>
+        <td>
+          {record.notes || "—"}
+          {imgs.map(ia => (
+            <div key={ia.id} style={{ marginTop: 6, fontSize: 12 }}>
+              <strong>{ia.modality}{ia.body_part ? ` · ${ia.body_part}` : ""}</strong>
+              {ia.annotation_count > 0 && <span> ({ia.annotation_count} annotations)</span>}
+              {ia.notes && <div>{ia.notes}</div>}
+              {ia.has_snapshot && ia.snapshot_url && (
+                <div style={{ marginTop: 4 }}>
+                  <SnapshotButton url={ia.snapshot_url} label="View annotated scan" />
+                </div>
+              )}
+            </div>
+          ))}
+        </td>
         <td>{diagnosesText(record) || "—"}</td>
         <td>{prescriptionsText(record) || "—"}</td>
         <td>{record.follow_up_recommendation || "—"}
